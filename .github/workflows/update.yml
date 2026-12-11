@@ -113,6 +113,14 @@ jobs:
                   shutil.copy(o, p)
                   print(f, 'строк стало', len(new['rows']), 'вместо', len(old['rows']), '— оставлен вчерашний файл')
           PY
+      - name: Опубликовать рыночные данные сразу
+        # Публикуем индексы, кривую и валюты до потенциально долгих сборов купонов и облигаций.
+        run: |
+          git config user.name 'site-data bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add data/indices.json data/curve.json data/fx.json
+          if git diff --cached --quiet; then echo "рыночные файлы не изменились"; else git commit -m "Рыночные данные $(date -u +%F)"; fi
+          for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
       - name: Инфляция без сезонности (SAAR) и базовая инфляция из файла Банка России
         continue-on-error: true
         run: |
