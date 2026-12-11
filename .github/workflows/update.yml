@@ -73,13 +73,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         run: node gas/run.js fx
-      - name: Остальные наборы данных
-        # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
-        continue-on-error: true
-        timeout-minutes: 30
-        env:
-          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
-        run: node gas/run.js bonds coupons dividends shares funds futures options dohod
       - name: Курсы с Мосбиржи напрямую (юань, золото, серебро, биткоин, эфир)
         # 24.11.2026: 23.11 Мосбиржа перестала отвечать Google, курсы пришли без этих позиций и главная сайта опустела.
         # Теперь GitHub сам берёт их с биржи; при сбое остаётся прежняя позиция (её вернёт следующий шаг).
@@ -121,6 +114,13 @@ jobs:
           git add data/indices.json data/curve.json data/fx.json
           if git diff --cached --quiet; then echo "рыночные файлы не изменились"; else git commit -m "Рыночные данные $(date -u +%F)"; fi
           for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
+      - name: Остальные наборы данных
+        # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js bonds coupons dividends shares funds futures options dohod
       - name: Инфляция без сезонности (SAAR) и базовая инфляция из файла Банка России
         continue-on-error: true
         run: |
