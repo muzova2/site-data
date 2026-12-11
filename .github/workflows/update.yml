@@ -55,18 +55,21 @@ jobs:
               echo "$k: попытка $i не удалась"; sleep 20
             done
           done
-      - name: Сбор на GitHub тем же кодом, что в Google (облигации, купоны, дивиденды, кривая, индексы, акции, фонды, курсы, фьючерсы, опционы, доходность)
-        # 24.11.2026: Google больше не подключается к Мосбирже. gas/run.js запускает код Google здесь; что собралось — перезаписывает
-        # файлы, полученные от Google выше; что не собралось — остаётся от Google (или вчерашнее после проверки ниже).
-        # Накопительные листы (история кривой, справочник облигаций и т. п.) хранятся в ветке state.
+      - name: Сначала обновить индексы
+        # Индексы публикуются до медленных источников, чтобы валюты не задерживали IMOEX.
         continue-on-error: true
-        timeout-minutes: 90
-        env:
-          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}   # только для подписи: новые эмитенты → лист «Рейтинги» в Google
+        timeout-minutes: 8
         run: |
           git clone -q --depth 1 -b state "https://github.com/${{ github.repository }}" state 2>/dev/null || mkdir -p state
           rm -rf state/.git
-          node gas/run.js
+          node gas/run.js indices
+      - name: Остальные наборы данных
+        # Индексы уже сохранены; ограничиваем ожидание на внешних источниках.
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js bonds coupons dividends curve shares funds fx futures options dohod
       - name: Курсы с Мосбиржи напрямую (юань, золото, серебро, биткоин, эфир)
         # 24.11.2026: 23.11 Мосбиржа перестала отвечать Google, курсы пришли без этих позиций и главная сайта опустела.
         # Теперь GitHub сам берёт их с биржи; при сбое остаётся прежняя позиция (её вернёт следующий шаг).
