@@ -220,7 +220,14 @@ const journal = [];
 ctx.log_ = function (msg) { const line = Utilities.formatDate(new Date(), '', 'dd.MM.yyyy HH:mm') + ' ' + msg; journal.push(line); console.log('  журнал:', msg); };
 
 const JOBS = {
-  bonds: { fn: 'refreshBonds', out: () => { if (props.BONDS_UPDATED === ctx.ymd_(new Date())) write('bonds', ctx.bondsJson_()); else console.log('  облигации: дата обновления не сегодняшняя, файл не пишем'); } },
+  bonds: {
+    fn: 'refreshBonds',
+    args: [true],
+    out: collected => {
+      if (collected) write('bonds', ctx.bondsJson_());
+      else console.log('  облигации: новый снимок не собран, файл не заменяем');
+    },
+  },
   coupons: { fn: 'refreshCoupons' },
   dividends: { fn: 'refresh', out: () => { if (props.UPDATED === ctx.ymd_(new Date())) write('dividends', ctx.json_()); else console.log('  дивиденды: дата обновления не сегодняшняя, файл не пишем'); } },
   curve: { fn: 'refreshCurve' }, indices: { fn: 'refreshIndices' }, shares: { fn: 'refreshShares' }, funds: { fn: 'refreshFunds' },
@@ -238,10 +245,10 @@ for (const k of want) {
   console.log('== ' + k + ' (' + job.fn + ')');
   let err = '';
   try {
-    ctx[job.fn]();
+    const collected = ctx[job.fn](...(job.args || []));
     for (let i = 0; pending.length && i < 30; i++) { const fn = pending.shift(); console.log('  догрузка: ' + fn); ctx[fn](); }
     pending.length = 0;
-    if (job.out) job.out();
+    if (job.out) job.out(collected);
   } catch (e) { err = String(e && e.stack || e); console.log('  ОШИБКА: ' + err); }
   if (err || !saved[k]) incomplete.push(k);
   const sec = Math.round((Date.now() - t0) / 1000);

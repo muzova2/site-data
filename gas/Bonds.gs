@@ -39,19 +39,25 @@ function setupBonds() {
   refreshBonds();
 }
 
-function refreshBonds() {
+function refreshBonds(deferFollowup) {
   var started = Date.now();
   var today = ymd_(new Date());
   var props = PropertiesService.getScriptProperties();
 
   // 1. Рыночные данные по всем режимам торгов
-  var boards = fetchAll_(BOND_BOARDS.map(function (b) {
-    return ISS + '/engines/stock/markets/bonds/boards/' + b + '/securities.json?iss.meta=off&iss.only=securities,marketdata,marketdata_yields';
-  }));
-  var bonds = {}, got = 0;
+  var requests = BOND_BOARDS.map(function (board) {
+    return { label: board, url: ISS + '/engines/stock/markets/bonds/boards/' + board +
+      '/securities.json?iss.meta=off&iss.only=securities,marketdata,marketdata_yields' };
+  });
+  var boards = bondResponses_(requests, function (res) {
+    return res && bondBlock_(res.securities);
+  }, 'рыночные данные');
+  if (!boards) {
+    log_('Облигации: рыночные данные получены не по всем режимам, прежний снимок оставлен');
+    return false;
+  }
+  var bonds = {};
   boards.forEach(function (res, bi) {
-    if (!res) return;
-    got++;
     var md = {}, my = {};
     rows_(res.marketdata).forEach(function (r) { md[r.SECID] = r; });
     rows_(res.marketdata_yields).forEach(function (r) { my[r.SECID] = r; });
@@ -62,8 +68,11 @@ function refreshBonds() {
       bonds[s.SECID] = bondRow_(s, m, y, BOND_BOARDS[bi], today, val);
     });
   });
-  if (!got) { log_('Облигации: Мосбиржа не ответила, обновление пропущено'); return; }
   var ids = Object.keys(bonds);
+  if (!ids.length) {
+    log_('Облигации: все режимы вернули пустые данные, прежний снимок оставлен');
+    return false;
+  }
 
   // 2. Справочник: эмитент, тип, «только для квалов», история оборотов
   var ref = {};
@@ -113,11 +122,15 @@ function refreshBonds() {
 
   // 3. Ликвидность: средний дневной оборот по итогам прошедших торговых дней
   var liqLast = props.getProperty('LIQ_LAST') || addDays_(today, -LIQ_SEED_DAYS);
-  var day = addDays_(liqLast, 1), liqDays = 0;
+  var day = addDays_(liqLast, 1), liqDays = 0, turnoverUnavailable = false;
   while (day < today && Date.now() - started < TIME_LIMIT_MS) {
     var wd = parse_(day).getUTCDay();
     var turn = wd === 0 || wd === 6 ? null : dayTurnover_(day);
-    if (turn === false) break;                       // биржа не ответила: продолжим в следующий раз
+    if (turn === false) {
+      turnoverUnavailable = true;
+      log_('Облигации: обороты за ' + day + ' неполные, ликвидность за этот день не пересчитана');
+      break;
+    }
     if (turn && Object.keys(turn).length) {          // пусто = праздник
       ids.forEach(function (id) {
         var r = ref[id], v = turn[id] || 0, traded = v > 0 ? 1 : 0;
@@ -157,7 +170,14 @@ function refreshBonds() {
   var left = needCard.length - cards;
   log_('Облигации: бумаг ' + ids.length + ', новых ' + fresh.length + ', карточек загружено ' + cards + (left > 0 ? ', осталось ' + left : '') +
     ', дней оборота учтено ' + liqDays);
-  if (left > 0 || day < today) againBonds_();
+  if (left > 0 || day < today) {
+    if (deferFollowup === true || turnoverUnavailable) {
+      log_('Облигации: догрузка справочника и оборотов продолжится в следующем запуске');
+    } else {
+      againBonds_();
+    }
+  }
+  return true;
 }
 
 function againBonds_() {
@@ -200,24 +220,73 @@ function bondRow_(s, m, y, board, today, val) {
   };
 }
 
-/** Обороты всех облигаций за один прошедший день: {ISIN: оборот в рублях}. false = биржа не ответила. */
-function dayTurnover_(day) {
-  var base = function (b, start) {
-    return ISS + '/history/engines/stock/markets/bonds/boards/' + b + '/securities.json?iss.meta=off&date=' + day +
-      '&history.columns=SECID,VALUE,NUMTRADES&limit=100&start=' + start;
-  };
-  var first = fetchAll_(BOND_BOARDS.map(function (b) { return base(b, 0); }));
-  if (first.some(function (r) { return !r; })) return false;
-  var turn = {}, rest = [];
-  function take(res) { rows_(res && res.history).forEach(function (r) { if (r.VALUE > 0) turn[r.SECID] = (turn[r.SECID] || 0) + r.VALUE; }); }
-  first.forEach(function (res, i) {
-    take(res);
-    var c = rows_(res['history.cursor'])[0], total = c ? Number(c.TOTAL) : 0;
-    for (var st = 100; st < total; st += 100) rest.push(base(BOND_BOARDS[i], st));
+function bondBlock_(table) {
+  return table && Array.isArray(table.columns) && Array.isArray(table.data);
+}
+
+/** Повторяем только пропущенные ответы и сохраняем исходный порядок режимов и страниц. */
+function bondResponses_(requests, valid, phase) {
+  var responses = fetchAll_(requests.map(function (r) { return r.url; }));
+  var missing = requests.map(function (_, i) { return i; }).filter(function (i) {
+    return !valid(responses[i], requests[i]);
   });
-  var more = fetchAll_(rest);
-  if (more.some(function (r) { return !r; })) return false;
-  more.forEach(take);
+  if (!missing.length) return responses;
+  function labels(indices) {
+    return indices.map(function (i) { return requests[i].label; }).join(', ');
+  }
+  log_('Облигации: ' + phase + ', повтор запросов: ' + labels(missing));
+  var retried = fetchAll_(missing.map(function (i) { return requests[i].url; }));
+  var failed = [];
+  missing.forEach(function (i, k) {
+    if (valid(retried[k], requests[i])) responses[i] = retried[k];
+    else failed.push(i);
+  });
+  if (!failed.length) return responses;
+  log_('Облигации: ' + phase + ', нет полного ответа: ' + labels(failed));
+  return null;
+}
+
+/** Обороты всех облигаций за один прошедший день: {ISIN: оборот в рублях}. false = неполный ответ. */
+function dayTurnover_(day) {
+  function request(board, start, count) {
+    return { board: board, count: count, label: board + ' start=' + start,
+      url: ISS + '/history/engines/stock/markets/bonds/boards/' + board + '/securities.json?iss.meta=off&date=' + day +
+        '&history.columns=SECID,VALUE,NUMTRADES&limit=100&start=' + start };
+  }
+  function cursor(res) {
+    return bondBlock_(res && res['history.cursor']) ? rows_(res['history.cursor'])[0] : null;
+  }
+  var initial = BOND_BOARDS.map(function (board) { return request(board, 0); });
+  var first = bondResponses_(initial, function (res) {
+    if (!res || !bondBlock_(res.history)) return false;
+    var c = cursor(res);
+    if (!c) return res.history.data.length === 0;
+    var total = Number(c.TOTAL), size = Number(c.PAGESIZE);
+    return c.TOTAL != null && Number.isInteger(total) && total >= 0 && Number.isInteger(size) && size > 0 &&
+      res.history.data.length === Math.min(total, size);
+  }, 'обороты за ' + day);
+  if (!first) return false;
+
+  var rest = [];
+  first.forEach(function (res, i) {
+    var c = cursor(res);
+    if (!c) return;
+    var total = Number(c.TOTAL), size = Number(c.PAGESIZE);
+    for (var start = size; start < total; start += size) {
+      rest.push(request(initial[i].board, start, Math.min(size, total - start)));
+    }
+  });
+  var more = bondResponses_(rest, function (res, req) {
+    return res && bondBlock_(res.history) && res.history.data.length === req.count;
+  }, 'обороты за ' + day);
+  if (!more) return false;
+
+  var turn = {};
+  first.concat(more).forEach(function (res) {
+    rows_(res.history).forEach(function (r) {
+      if (r.VALUE > 0) turn[r.SECID] = (turn[r.SECID] || 0) + r.VALUE;
+    });
+  });
   return turn;
 }
 
