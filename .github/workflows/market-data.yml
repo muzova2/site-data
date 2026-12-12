@@ -41,7 +41,7 @@ jobs:
       - name: Собрать валюты
         id: collect
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 20
         env:
           TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
         run: node gas/run.js fx
