@@ -23,87 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Корневой сертификат Минцифры для Мосбиржи (сверка отпечатка)
-        # 24.11.2026: iss.moex.com перешёл на сертификат от Russian Trusted Sub CA (Минцифры); серверы GitHub и Google ему не доверяют.
-        # Берём корень из цепочки биржи и добавляем в доверенные, только если отпечаток совпадает с «Russian Trusted Root CA»
-        # из хранилища Windows Юлии (тот же, что в weekly.yml; действует до 28.02.2032).
-        continue-on-error: true
-        run: |
-          PIN='8F:F9:15:CC:AB:7B:C1:6F:8C:5C:80:99:D5:3E:0E:11:5B:3A:EC:2F'
-          mkdir -p /tmp/chain && cd /tmp/chain
-          echo | openssl s_client -showcerts -connect iss.moex.com:443 -servername iss.moex.com 2>/dev/null \
-            | awk '/BEGIN CERTIFICATE/{n++; p=1} p{print > ("c" n ".pem")} /END CERTIFICATE/{p=0; close("c" n ".pem")}'
-          for f in c*.pem; do
-            fp=$(openssl x509 -in "$f" -noout -fingerprint -sha1 | cut -d= -f2)
-            if [ "$fp" = "$PIN" ]; then
-              sudo cp "$f" /usr/local/share/ca-certificates/russian_trusted_root_ca.crt && sudo update-ca-certificates
-              echo "корневой сертификат принят: $fp"; exit 0
-            fi
-          done
-          echo "Отпечаток корневого сертификата не совпал — сертификат не добавлен"; exit 1
-      - name: Забрать данные из веб-приложения Google
-        run: |
-          EXEC='https://script.google.com/macros/s/AKfycbyQammVyKFaW1iym9aCJV7lxRWvePm8T4xx5wkstlF56SHBSVNlfsji4BX7AXXq_YAG/exec'
-          mkdir -p data /tmp/old
-          cp data/*.json /tmp/old/ 2>/dev/null || true   # 24.11.2026: вчерашние файлы — для проверки ниже
-          for k in dividends bonds shares funds coupons futures options dohod; do
-            if [ "$k" = dividends ]; then q=''; else q="?d=$k"; fi
-            for i in 1 2 3; do
-              if curl -sSL --max-time 120 "$EXEC$q" -o "/tmp/$k.json" && python3 -c "import json,sys; d=json.load(open('/tmp/$k.json')); sys.exit(0 if isinstance(d,dict) and d else 1)"; then
-                mv "/tmp/$k.json" "data/$k.json"; echo "$k: ок"; break
-              fi
-              echo "$k: попытка $i не удалась"; sleep 20
-            done
-          done
-      - name: Обновить кривую ОФЗ
-        # Кривая нужна главной странице; запускаем до медленных обновлений купонов и облигаций.
-        continue-on-error: true
-        timeout-minutes: 45
-        run: node gas/run.js curve
-      - name: Проверка — не потерялись ли позиции по сравнению со вчерашним днём
-        # 24.11.2026: если в свежем файле не хватает позиций (курсы — по id) или строк стало заметно меньше (больше чем на 10 %),
-        # возвращаем вчерашнее, чтобы страницы не ломались из-за частичного сбоя источника.
-        continue-on-error: true
-        run: |
-          python3 - <<'PY'
-          import json, os, shutil
-          for f in sorted(os.listdir('/tmp/old')):
-              p, o = 'data/' + f, '/tmp/old/' + f
-              if not os.path.exists(p):
-                  continue
-              try:
-                  new, old = json.load(open(p, encoding='utf-8')), json.load(open(o, encoding='utf-8'))
-              except Exception as e:
-                  print(f, 'не читается, оставлен вчерашний:', e); shutil.copy(o, p); continue
-              if not isinstance(new, dict) or not isinstance(old, dict):
-                  continue
-              if isinstance(new.get('items'), list) and isinstance(old.get('items'), list):
-                  have = {x.get('id') for x in new['items']}
-                  miss = [x for x in old['items'] if x.get('id') not in have]
-                  if miss:
-                      new['items'] += miss
-                      json.dump(new, open(p, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
-                      print(f, 'возвращены вчерашние позиции:', ', '.join(str(x.get('id')) for x in miss))
-              elif isinstance(new.get('rows'), list) and isinstance(old.get('rows'), list) and len(new['rows']) < 0.9 * len(old['rows']):
-                  shutil.copy(o, p)
-                  print(f, 'строк стало', len(new['rows']), 'вместо', len(old['rows']), '— оставлен вчерашний файл')
-          PY
-      - name: Опубликовать кривую сразу
-        # Котировки валют и индексы собираются отдельным частым workflow и не ждут кривую.
-        run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          git add data/curve.json
-          if git diff --cached --quiet; then echo "кривая не изменилась"; else git commit -m "Кривая ОФЗ $(date -u +%F)"; fi
-          for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
-      - name: Остальные наборы данных
-        id: other_data
-        # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
-        continue-on-error: true
-        timeout-minutes: 45
-        env:
-          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
-        run: node gas/run.js bonds coupons dividends shares funds futures options dohod
       - name: Инфляция без сезонности (SAAR) и базовая инфляция из файла Банка России
         id: cpi_saar
         continue-on-error: true
@@ -259,8 +178,148 @@ jobs:
               d['updated'] = datetime.date.today().isoformat()
               json.dump(d, open(p, 'w'), ensure_ascii=False)
           PY
+      - name: Опубликовать инфляцию и макроданные
+        id: save_macro
+        continue-on-error: true
+        env:
+          CPI_SAAR: ${{ steps.cpi_saar.outcome }}
+          CPI_YOY: ${{ steps.cpi_yoy.outcome }}
+          CPI_HISTORY: ${{ steps.cpi_history.outcome }}
+          MACRO: ${{ steps.macro_data.outcome }}
+        run: |
+          git config user.name 'site-data bot'
+          git config user.email 'actions@users.noreply.github.com'
+          if [ "$CPI_SAAR" = success ] && [ "$CPI_YOY" = success ] && [ "$CPI_HISTORY" = success ]; then
+            git add -- data/cpi.json
+          else
+            git restore -- data/cpi.json
+          fi
+          if [ "$MACRO" = success ]; then
+            git add -- data/macro.json
+          else
+            git restore -- data/macro.json
+          fi
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Инфляция и макроданные $(date -u +%F)"
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            if ! git pull --rebase origin main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            sleep 5
+          done
+      - name: Корневой сертификат Минцифры для Мосбиржи (сверка отпечатка)
+        # 24.11.2026: iss.moex.com перешёл на сертификат от Russian Trusted Sub CA (Минцифры); серверы GitHub и Google ему не доверяют.
+        # Берём корень из цепочки биржи и добавляем в доверенные, только если отпечаток совпадает с «Russian Trusted Root CA»
+        # из хранилища Windows Юлии (тот же, что в weekly.yml; действует до 28.02.2032).
+        continue-on-error: true
+        run: |
+          PIN='8F:F9:15:CC:AB:7B:C1:6F:8C:5C:80:99:D5:3E:0E:11:5B:3A:EC:2F'
+          mkdir -p /tmp/chain && cd /tmp/chain
+          echo | openssl s_client -showcerts -connect iss.moex.com:443 -servername iss.moex.com 2>/dev/null \
+            | awk '/BEGIN CERTIFICATE/{n++; p=1} p{print > ("c" n ".pem")} /END CERTIFICATE/{p=0; close("c" n ".pem")}'
+          for f in c*.pem; do
+            fp=$(openssl x509 -in "$f" -noout -fingerprint -sha1 | cut -d= -f2)
+            if [ "$fp" = "$PIN" ]; then
+              sudo cp "$f" /usr/local/share/ca-certificates/russian_trusted_root_ca.crt && sudo update-ca-certificates
+              echo "корневой сертификат принят: $fp"; exit 0
+            fi
+          done
+          echo "Отпечаток корневого сертификата не совпал — сертификат не добавлен"; exit 1
+      - name: Забрать данные из веб-приложения Google
+        run: |
+          EXEC='https://script.google.com/macros/s/AKfycbyQammVyKFaW1iym9aCJV7lxRWvePm8T4xx5wkstlF56SHBSVNlfsji4BX7AXXq_YAG/exec'
+          mkdir -p data /tmp/old
+          cp data/*.json /tmp/old/ 2>/dev/null || true   # 24.11.2026: вчерашние файлы — для проверки ниже
+          for k in dividends bonds shares funds coupons futures options dohod; do
+            if [ "$k" = dividends ]; then q=''; else q="?d=$k"; fi
+            for i in 1 2 3; do
+              if curl -sSL --max-time 120 "$EXEC$q" -o "/tmp/$k.json" && python3 -c "import json,sys; d=json.load(open('/tmp/$k.json')); sys.exit(0 if isinstance(d,dict) and d else 1)"; then
+                mv "/tmp/$k.json" "data/$k.json"; echo "$k: ок"; break
+              fi
+              echo "$k: попытка $i не удалась"; sleep 20
+            done
+          done
+      - name: Обновить кривую ОФЗ
+        # Кривая нужна главной странице; запускаем до медленных обновлений купонов и облигаций.
+        continue-on-error: true
+        timeout-minutes: 45
+        run: node gas/run.js curve
+      - name: Проверка — не потерялись ли позиции по сравнению со вчерашним днём
+        # 24.11.2026: если в свежем файле не хватает позиций (курсы — по id) или строк стало заметно меньше (больше чем на 10 %),
+        # возвращаем вчерашнее, чтобы страницы не ломались из-за частичного сбоя источника.
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil
+          for f in sorted(os.listdir('/tmp/old')):
+              p, o = 'data/' + f, '/tmp/old/' + f
+              if not os.path.exists(p):
+                  continue
+              try:
+                  new, old = json.load(open(p, encoding='utf-8')), json.load(open(o, encoding='utf-8'))
+              except Exception as e:
+                  print(f, 'не читается, оставлен вчерашний:', e); shutil.copy(o, p); continue
+              if not isinstance(new, dict) or not isinstance(old, dict):
+                  continue
+              if isinstance(new.get('items'), list) and isinstance(old.get('items'), list):
+                  have = {x.get('id') for x in new['items']}
+                  miss = [x for x in old['items'] if x.get('id') not in have]
+                  if miss:
+                      new['items'] += miss
+                      json.dump(new, open(p, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+                      print(f, 'возвращены вчерашние позиции:', ', '.join(str(x.get('id')) for x in miss))
+              elif isinstance(new.get('rows'), list) and isinstance(old.get('rows'), list) and len(new['rows']) < 0.9 * len(old['rows']):
+                  shutil.copy(o, p)
+                  print(f, 'строк стало', len(new['rows']), 'вместо', len(old['rows']), '— оставлен вчерашний файл')
+          PY
+      - name: Опубликовать кривую сразу
+        # Котировки валют и индексы собираются отдельным частым workflow и не ждут кривую.
+        run: |
+          git config user.name 'site-data bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add data/curve.json
+          if git diff --cached --quiet; then echo "кривая не изменилась"; else git commit -m "Кривая ОФЗ $(date -u +%F)"; fi
+          for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
+      - name: Остальные наборы данных
+        id: other_data
+        # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
+        continue-on-error: true
+        timeout-minutes: 45
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js bonds dividends shares funds futures options dohod
+      - name: Собрать купоны
+        id: coupons
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js coupons
+      - name: Сохранить
+        id: save_data
+        continue-on-error: true
+        run: |
+          git config user.name 'site-data bot'
+          git config user.email 'actions@users.noreply.github.com'
+          # Рынок ведёт market-data.yml; не включать его снимки этого запуска в общий коммит.
+          git add data/ ':(exclude)data/fx.json' ':(exclude)data/indices.json' ':(exclude)data/cpi.json' ':(exclude)data/macro.json'
+          git diff --cached --quiet || git commit -m "Данные $(date -u +%F)"
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            if ! git pull --rebase origin main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            sleep 5
+          done
       - name: Доски опционов (запасной снимок для страницы «Опционы»)
         id: option_boards
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -320,16 +379,24 @@ jobs:
           print('доски опционов:', len(by), 'активов,', sum(len(v) for v in by.values()), 'досок из', len(jobs), '; с множителем:', sum(1 for v in by.values() for b in v.values() if 'mult' in b))
           assert by, 'биржа не отдала ни одной доски'
           PY
-      - name: Сохранить
-        id: save_data
+      - name: Опубликовать доски опционов
+        id: save_options
+        if: ${{ !cancelled() && steps.option_boards.outcome == 'success' }}
         run: |
           git config user.name 'site-data bot'
           git config user.email 'actions@users.noreply.github.com'
-          # Рынок ведёт market-data.yml; не включать его снимки этого запуска в общий коммит.
-          git add data/ ':(exclude)data/fx.json' ':(exclude)data/indices.json'
-          git diff --cached --quiet || git commit -m "Данные $(date -u +%F)"
-          # 24.11.2026: если за время запуска в main что-то загрузили, подтянуть и повторить (иначе push отклоняется)
-          for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
+          git add -- data/optboard/
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Доски опционов $(date -u +%F)"
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            if ! git pull --rebase origin main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            sleep 5
+          done
       - name: Сохранить состояние сбора (ветка state, без истории)
         id: save_state
         if: always()
@@ -345,6 +412,9 @@ jobs:
       - name: Проверить итог обновления и показать ошибки
         if: always()
         env:
+          OUTCOME_SAVE_MACRO: ${{ steps.save_macro.outcome }}
+          OUTCOME_COUPONS: ${{ steps.coupons.outcome }}
+          OUTCOME_SAVE_OPTIONS: ${{ steps.save_options.outcome }}
           OUTCOME_OTHER: ${{ steps.other_data.outcome }}
           OUTCOME_CPI_SAAR: ${{ steps.cpi_saar.outcome }}
           OUTCOME_CPI_YOY: ${{ steps.cpi_yoy.outcome }}
@@ -360,6 +430,9 @@ jobs:
             echo "| Этап | Результат |"
             echo "|---|---|"
             for pair in \
+              "OUTCOME_SAVE_MACRO|Публикация инфляции и макроданных" \
+              "OUTCOME_COUPONS|Купоны" \
+              "OUTCOME_SAVE_OPTIONS|Публикация досок опционов" \
               "OUTCOME_OTHER|Остальные наборы данных" \
               "OUTCOME_CPI_SAAR|Инфляция SAAR" \
               "OUTCOME_CPI_YOY|Годовая инфляция ИПЦ" \
