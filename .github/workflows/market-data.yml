@@ -2,7 +2,7 @@ name: Обновить котировки
 on:
   schedule:
     # Частые запуски в дни торгов; отдельный workflow не ждёт кривую ОФЗ или большой сбор данных.
-    - cron: '7,37 6-21 * * 1-5'
+    - cron: '7,37 7-17 * * 1-5'
   workflow_dispatch:
 permissions:
   contents: write
