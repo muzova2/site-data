@@ -427,7 +427,8 @@ function refreshIndices() {
   });
   if (rows.length < 10) { log_('Индексы: собрано подозрительно мало (' + rows.length + '), прежние данные оставлены'); return; }
   var dates = Object.keys(sourceDates).map(function (t) { return sourceDates[t]; }).sort();
-  var sourceDate = dates.length ? dates[0] : '';
+  var coreDates = ['IMOEX', 'RTSI', 'RGBI'].map(function (t) { return sourceDates[t]; }).filter(String).sort();
+  var sourceDate = coreDates.length ? coreDates[0] : (dates.length ? dates[0] : '');
   var size = saveJson_('indices', { updated: today, sourceDate: sourceDate, sourceDates: sourceDates, fields: INDEX_F, rows: rows });
   log_('Индексы: ' + rows.length + (skipped.length ? ', без свежих данных ' + skipped.join(', ') : '') + ', дата котировок ' + sourceDate + ', объём ' + Math.round(size / 1024) + ' КБ');
 }
