@@ -74,11 +74,22 @@ def validate(kind: str, new: dict, old: dict | None):
             if len(row) < 6 or not isinstance(row[5], (int, float)) or not math.isfinite(row[5]) or row[5] <= 0:
                 raise ValueError(f"invalid index value: {sid}")
         source_date = new.get("sourceDate")
+        source_dates = new.get("sourceDates")
         if not isinstance(source_date, str) or not source_date:
             raise ValueError("source trade date is missing")
-        age = business_days_old(source_date)
-        if age > 3:
-            raise ValueError(f"index quotes are {age} business days old ({source_date})")
+        if not isinstance(source_dates, dict):
+            raise ValueError("per-index source trade dates are missing")
+        for sid in ("IMOEX", "RTSI", "RGBI"):
+            date_value = source_dates.get(sid)
+            if not isinstance(date_value, str) or not date_value:
+                raise ValueError(f"source trade date is missing for required index: {sid}")
+            age = business_days_old(date_value)
+            if age > 1:
+                raise ValueError(f"required index {sid} quote is {age} business days old ({date_value})")
+        for sid, date_value in source_dates.items():
+            age = business_days_old(date_value)
+            if age > 3:
+                raise ValueError(f"index {sid} quote is {age} business days old ({date_value})")
 
 def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("fx", "indices"):
