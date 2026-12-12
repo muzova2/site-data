@@ -319,7 +319,7 @@ jobs:
       - name: Доски опционов (запасной снимок для страницы «Опционы»)
         id: option_boards
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 30
         continue-on-error: true
         run: |
           python3 - <<'PY'
