@@ -99,7 +99,7 @@ jobs:
       - name: Остальные наборы данных
         # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 45
         env:
           TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
         run: node gas/run.js bonds coupons dividends shares funds futures options dohod
