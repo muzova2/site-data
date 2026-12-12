@@ -531,13 +531,59 @@ function refreshCoupons() {
   var today = ymd_(new Date()), till = addDays_(today, COUPON_DAYS);
   var base = ISS + '/statistics/engines/stock/markets/bonds/bondization.json?iss.meta=off&from=' + today + '&till=' + till + '&limit=100';
   function all(block) {
-    var head = fetchJson_(base + '&iss.only=' + block + ',' + block + '.cursor&start=0');
-    if (!head || !head[block]) return null;
-    var total = head[block + '.cursor'].data[0][1], out = rows_(head[block]), urls = [];
-    for (var s = 100; s < total; s += 100) urls.push(base + '&iss.only=' + block + '&start=' + s);
-    var ok = true;
-    fetchAll_(urls).forEach(function (res) { if (res && res[block]) out = out.concat(rows_(res[block])); else ok = false; });
-    return ok ? out : null;
+    var url = base + '&iss.only=' + block + ',' + block + '.cursor&start=';
+    function page(res, start, cursor) {
+      var table = res && res[block], pagination = res && res[block + '.cursor'];
+      if (!table || !Array.isArray(table.columns) || !Array.isArray(table.data) ||
+          !pagination || !Array.isArray(pagination.columns) || !Array.isArray(pagination.data)) return null;
+      var info = rows_(pagination)[0];
+      if (!info) return null;
+      var index = Number(info.INDEX), total = Number(info.TOTAL), size = Number(info.PAGESIZE);
+      if (info.INDEX == null || info.TOTAL == null || info.PAGESIZE == null ||
+          index !== start || !Number.isInteger(total) || total < 0 ||
+          !Number.isInteger(size) || size < 1 ||
+          (cursor && (cursor.total !== total || cursor.size !== size)) ||
+          table.data.length !== Math.max(0, Math.min(size, total - start))) return null;
+      return { total: total, size: size, rows: rows_(table) };
+    }
+
+    var first = page(fetchJson_(url + '0'), 0);
+    if (!first) {
+      log_('Купоны: ' + block + ', повтор первой страницы и курсора');
+      first = page(fetchJson_(url + '0'), 0);
+    }
+    if (!first) {
+      log_('Купоны: ' + block + ', первая страница или курсор не получены (start=0)');
+      return null;
+    }
+
+    var offsets = [], pages = {};
+    for (var start = first.size; start < first.total; start += first.size) offsets.push(start);
+    function load(offsetsToLoad) {
+      var missing = [];
+      fetchAll_(offsetsToLoad.map(function (offset) { return url + offset; })).forEach(function (res, i) {
+        var offset = offsetsToLoad[i], result = page(res, offset, first);
+        if (result) pages[offset] = result.rows;
+        else missing.push(offset);
+      });
+      return missing;
+    }
+
+    var missing = load(offsets);
+    if (missing.length) {
+      log_('Купоны: ' + block + ', повтор ' + missing.length + ' страниц, start=' + missing.join(','));
+      var pending = [];
+      for (var i = 0; i < missing.length; i += 8) pending = pending.concat(load(missing.slice(i, i + 8)));
+      if (pending.length) {
+        log_('Купоны: ' + block + ', неполный результат, start=' + pending.join(','));
+        return null;
+      }
+    }
+
+    var out = first.rows;
+    offsets.forEach(function (offset) { out = out.concat(pages[offset]); });
+    log_('Купоны: ' + block + ', получено строк ' + out.length + ' из ' + first.total);
+    return out;
   }
   var cp = all('coupons'), am = all('amortizations'), of = all('offers');
   if (!cp || !am || !of) { log_('Купоны: Мосбиржа ответила не полностью, прежние данные оставлены'); return; }
