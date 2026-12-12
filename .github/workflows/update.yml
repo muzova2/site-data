@@ -318,7 +318,8 @@ jobs:
         run: |
           git config user.name 'site-data bot'
           git config user.email 'actions@users.noreply.github.com'
-          git add data
+          # Рынок ведёт market-data.yml; не включать его снимки этого запуска в общий коммит.
+          git add data/ ':(exclude)data/fx.json' ':(exclude)data/indices.json'
           git diff --cached --quiet || git commit -m "Данные $(date -u +%F)"
           # 24.11.2026: если за время запуска в main что-то загрузили, подтянуть и повторить (иначе push отклоняется)
           for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
