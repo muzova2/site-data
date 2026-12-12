@@ -7,10 +7,12 @@ import shutil
 import sys
 from pathlib import Path
 
-def business_days_old(value: str) -> int:
+def business_days_old(value: str, allow_future: bool = False) -> int:
     stamp = dt.date.fromisoformat(value[:10])
     today = dt.datetime.now(dt.timezone.utc).date()
     if stamp > today:
+        if allow_future and (stamp - today).days <= 2:
+            return 0
         raise ValueError(f"source date is in the future: {stamp}")
     count = 0
     day = stamp + dt.timedelta(days=1)
@@ -51,7 +53,7 @@ def validate(kind: str, new: dict, old: dict | None):
             if sid not in by_id:
                 raise ValueError(f"required market quote is missing: {sid}")
         for sid, item in by_id.items():
-            age = business_days_old(item["date"])
+            age = business_days_old(item["date"], allow_future=sid not in ("CNYRUB_TOM", "GLDRUB_TOM", "SLVRUB_TOM", "MOEXBTC", "MOEXETH"))
             if age > 3:
                 raise ValueError(f"{sid} quote is {age} business days old ({item['date']})")
     else:
