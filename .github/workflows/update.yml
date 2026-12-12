@@ -510,7 +510,7 @@ jobs:
           OUTCOME_SHARES: ${{ steps.shares.outcome }}
           OUTCOME_FUNDS: ${{ steps.funds.outcome }}
           OUTCOME_FUTURES: ${{ steps.futures.outcome }}
-          OUTCOME_OPTIONS: ${{ steps.options.outcome }}
+          OUTCOME_OPTION_LIST: ${{ steps.options.outcome }}
           OUTCOME_DOHOD: ${{ steps.dohod.outcome }}
           OUTCOME_CPI_SAAR: ${{ steps.cpi_saar.outcome }}
           OUTCOME_CPI_YOY: ${{ steps.cpi_yoy.outcome }}
@@ -539,7 +539,7 @@ jobs:
               "OUTCOME_SHARES|Собрать акции" \
               "OUTCOME_FUNDS|Собрать фонды" \
               "OUTCOME_FUTURES|Собрать фьючерсы" \
-              "OUTCOME_OPTIONS|Собрать список опционов" \
+              "OUTCOME_OPTION_LIST|Список опционов" \
               "OUTCOME_DOHOD|Собрать доходность активов" \
               "OUTCOME_CPI_SAAR|Инфляция SAAR" \
               "OUTCOME_CPI_YOY|Годовая инфляция ИПЦ" \
