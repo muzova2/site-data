@@ -408,7 +408,7 @@ function refreshIndices() {
   withComp.forEach(function (t, i) { comp[t] = first[i]; if (first[i].length === 100) more.push(t); });
   compPage(more, 100).forEach(function (part, i) { comp[more[i]] = comp[more[i]].concat(part); });
   var daily = candles_('index', ids, 24, addDays_(today, -430)), weekly = candles_('index', ids, 7, addDays_(today, -365 * 5 - 40));
-  var stale = addDays_(today, -15), rows = [], skipped = [], sourceDates = [];
+  var stale = addDays_(today, -15), rows = [], skipped = [], sourceDates = {};
   INDEXES.forEach(function (x, order) {
     var t = x[0], s = secs[t], m = md[t] || {}, price = m.CURRENTVALUE;
     if (!s || !price || String(m.TRADEDATE || '') < stale) { skipped.push(t); return; }
@@ -423,12 +423,12 @@ function refreshIndices() {
     Object.keys(ind).forEach(function (k) { row[k] = ind[k]; });
     if (row.hi !== null) { row.hi = round_(row.hi, 2); row.lo = round_(row.lo, 2); }
     rows.push(pick_(row, INDEX_F));
-    if (m.TRADEDATE) sourceDates.push(String(m.TRADEDATE).slice(0, 10));
+    if (m.TRADEDATE) sourceDates[t] = String(m.TRADEDATE).slice(0, 10);
   });
   if (rows.length < 10) { log_('Индексы: собрано подозрительно мало (' + rows.length + '), прежние данные оставлены'); return; }
-  sourceDates.sort();
-  var sourceDate = sourceDates.length ? sourceDates[0] : '';
-  var size = saveJson_('indices', { updated: today, sourceDate: sourceDate, fields: INDEX_F, rows: rows });
+  var dates = Object.keys(sourceDates).map(function (t) { return sourceDates[t]; }).sort();
+  var sourceDate = dates.length ? dates[0] : '';
+  var size = saveJson_('indices', { updated: today, sourceDate: sourceDate, sourceDates: sourceDates, fields: INDEX_F, rows: rows });
   log_('Индексы: ' + rows.length + (skipped.length ? ', без свежих данных ' + skipped.join(', ') : '') + ', дата котировок ' + sourceDate + ', объём ' + Math.round(size / 1024) + ' КБ');
 }
 
