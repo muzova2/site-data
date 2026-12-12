@@ -2,6 +2,7 @@
 # собираем на GitHub прямо с Мосбиржи. Копия логики refreshFx/fxItem_ из Google (Market.gs).
 # Запуск: python fx_moex.py data/fx.json  — заменяет/добавляет эти позиции в файле. Если биржа не ответила, позиция остаётся прежней.
 import json, math, sys, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 ISS = 'https://iss.moex.com/iss'
@@ -82,11 +83,16 @@ def main(path):
     items = fx['items']
     todo = [(c, 'Биржевые торги', '₽', 'торги Московской биржи', 'currency', 'selt') for c in FX_MOEX] + \
            [(c, 'Криптовалюта', '$', 'индекс Московской биржи, в долларах', 'stock', 'index') for c in FX_CRYPTO]
-    for (sid, name), group, unit, src, eng, mkt in todo:
+    def collect(task):
+        (sid, name), group, unit, src, eng, mkt = task
         try:
-            it = item(sid, name, group, unit, src, series(eng, mkt, sid))
+            return sid, item(sid, name, group, unit, src, series(eng, mkt, sid)), None
         except Exception as e:
-            it = None; print(sid, 'ошибка:', e)
+            return sid, None, e
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(collect, todo))
+    for sid, it, error in results:
+        if error: print(sid, 'ошибка:', error)
         if not it:
             print(sid, 'не получен, остаётся прежний' if any(x['id'] == sid for x in items) else 'не получен'); continue
         pos = next((i for i, x in enumerate(items) if x['id'] == sid), None)
