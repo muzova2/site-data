@@ -108,9 +108,8 @@ jobs:
         timeout-minutes: 8
         run: python3 collector/fx_moex.py data/fx.json
       - name: Сначала обновить индексы
-        # Собираем индексы после публикации валют и ОФЗ, чтобы зависание этого шага не блокировало их.
-        continue-on-error: true
-        timeout-minutes: 8
+        # Сбор истории индексов и составов MOEX занимает больше 8 минут; тайм-аут не должен молча оставлять старый файл.
+        timeout-minutes: 25
         run: |
           git clone -q --depth 1 -b state "https://github.com/${{ github.repository }}" state 2>/dev/null || mkdir -p state
           rm -rf state/.git
