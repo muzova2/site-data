@@ -21,6 +21,8 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    env:
+      GAS_REQUIRE_OUTPUT: '1'
     steps:
       - uses: actions/checkout@v4
       - name: Инфляция без сезонности (SAAR) и базовая инфляция из файла Банка России
@@ -210,7 +212,15 @@ jobs:
             fi
             sleep 5
           done
+      - name: Загрузить состояние предыдущего сбора
+        id: load_state
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: state
+          path: state
       - name: Корневой сертификат Минцифры для Мосбиржи (сверка отпечатка)
+        id: moex_cert
         # 24.11.2026: iss.moex.com перешёл на сертификат от Russian Trusted Sub CA (Минцифры); серверы GitHub и Google ему не доверяют.
         # Берём корень из цепочки биржи и добавляем в доверенные, только если отпечаток совпадает с «Russian Trusted Root CA»
         # из хранилища Windows Юлии (тот же, что в weekly.yml; действует до 28.02.2032).
@@ -243,6 +253,7 @@ jobs:
             done
           done
       - name: Обновить кривую ОФЗ
+        id: curve
         # Кривая нужна главной странице; запускаем до медленных обновлений купонов и облигаций.
         continue-on-error: true
         timeout-minutes: 45
@@ -276,21 +287,31 @@ jobs:
                   print(f, 'строк стало', len(new['rows']), 'вместо', len(old['rows']), '— оставлен вчерашний файл')
           PY
       - name: Опубликовать кривую сразу
+        id: save_curve
+        continue-on-error: true
         # Котировки валют и индексы собираются отдельным частым workflow и не ждут кривую.
         run: |
           git config user.name 'site-data bot'
           git config user.email 'actions@users.noreply.github.com'
           git add data/curve.json
           if git diff --cached --quiet; then echo "кривая не изменилась"; else git commit -m "Кривая ОФЗ $(date -u +%F)"; fi
-          for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
-      - name: Остальные наборы данных
-        id: other_data
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            if ! git pull --rebase origin main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            sleep 5
+          done
+      - name: Собрать облигации
+        id: bonds
         # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
         continue-on-error: true
         timeout-minutes: 45
         env:
           TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
-        run: node gas/run.js bonds dividends shares funds futures options dohod
+        run: node gas/run.js bonds
       - name: Собрать купоны
         id: coupons
         continue-on-error: true
@@ -298,6 +319,48 @@ jobs:
         env:
           TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
         run: node gas/run.js coupons
+      - name: Собрать дивиденды
+        id: dividends
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js dividends
+      - name: Собрать акции
+        id: shares
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js shares
+      - name: Собрать фонды
+        id: funds
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js funds
+      - name: Собрать фьючерсы
+        id: futures
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js futures
+      - name: Собрать список опционов
+        id: options
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js options
+      - name: Собрать доходность активов
+        id: dohod
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js dohod
       - name: Сохранить
         id: save_data
         continue-on-error: true
@@ -319,19 +382,21 @@ jobs:
       - name: Доски опционов (запасной снимок для страницы «Опционы»)
         id: option_boards
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 55
         continue-on-error: true
         run: |
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           # Для каждого базового актива из data/options.json — доска на 4 ближайшие даты исполнения.
           # Хранятся только поля, которые использует страница. Файлы: data/optboard/<актив>.json
           import json, os, datetime, urllib.request, urllib.parse, time
-          from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor, as_completed
           ISS = 'https://iss.moex.com/iss/statistics/engines/futures/markets/options/assets/'
           KEEP = {'asset': ['UNDERLYINGASSET', 'UNDERLYINGSETTLEPRICE'],
                   'call': ['SECID', 'STRIKE', 'THEORPRICE', 'VOLAT', 'OPENPOSITION'],
                   'put':  ['SECID', 'STRIKE', 'THEORPRICE', 'VOLAT', 'OPENPOSITION']}
-          msk = datetime.datetime.utcnow() + datetime.timedelta(hours=3)
+          tz = datetime.timezone(datetime.timedelta(hours=3))
+          msk = datetime.datetime.now(tz)
           today = msk.date().isoformat()
           ref = json.load(open('data/options.json', encoding='utf8'))
           dates = {}
@@ -366,18 +431,40 @@ jobs:
                   except Exception as e:
                       err = e; time.sleep(3)
               print('нет доски', a, d, err); return a, d, None
-          with ThreadPoolExecutor(4) as ex:
-              res = list(ex.map(get, jobs))
-          os.makedirs('data/optboard', exist_ok=True)
+          print(f'Запрошено досок: {len(jobs)}')
           by = {}
-          for a, d, b in res:
-              if b and (b['call']['data'] or b['put']['data']):
-                  by.setdefault(a, {})[d] = b
-          stamp = msk.strftime('%Y-%m-%d %H:%M')
+          with ThreadPoolExecutor(4) as ex:
+              pending = [ex.submit(get, job) for job in jobs]
+              for count, future in enumerate(as_completed(pending), 1):
+                  a, d, b = future.result()
+                  if b and (b['call']['data'] or b['put']['data']):
+                      by.setdefault(a, {})[d] = b
+                  if count % 10 == 0 or count == len(jobs):
+                      print(f'Обработано {count} из {len(jobs)}')
+          outdir = Path('data/optboard')
+          outdir.mkdir(parents=True, exist_ok=True)
+          stamp = datetime.datetime.now(tz).strftime('%Y-%m-%d %H:%M')
           for a, boards in by.items():
-              json.dump({'updated': stamp, 'asset': a, 'boards': boards}, open('data/optboard/' + a + '.json', 'w', encoding='utf8'), ensure_ascii=False, separators=(',', ':'))
-          print('доски опционов:', len(by), 'активов,', sum(len(v) for v in by.values()), 'досок из', len(jobs), '; с множителем:', sum(1 for v in by.values() for b in v.values() if 'mult' in b))
-          assert by, 'биржа не отдала ни одной доски'
+              path = outdir / (a + '.json')
+              previous = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+              wanted = set(sorted(dates[a])[:4])
+              kept = {d: b for d, b in previous.get('boards', {}).items() if d in wanted and d not in boards}
+              for d in kept:
+                  print(f'{a} {d}: оставлена предыдущая доска')
+              old_stamps = previous.get('board_updated', {})
+              board_updated = {d: old_stamps.get(d, previous.get('updated')) for d in kept}
+              board_updated.update({d: stamp for d in boards})
+              merged = dict(sorted({**kept, **boards}.items()))
+              payload = {'updated': stamp, 'asset': a, 'boards': merged, 'board_updated': board_updated}
+              path.write_text(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+          count = sum(len(v) for v in by.values())
+          multipliers = sum(1 for v in by.values() for b in v.values() if 'mult' in b)
+          print(f'Получено {count} из {len(jobs)} досок, с множителем {multipliers}')
+          complete = bool(jobs) and count == len(jobs) and multipliers == count
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f"coverage={'success' if complete else 'partial'}", file=output)
+          if not by:
+              raise RuntimeError('Мосбиржа не отдала ни одной доски')
           PY
       - name: Опубликовать доски опционов
         id: save_options
@@ -397,30 +484,40 @@ jobs:
             fi
             sleep 5
           done
-      - name: Сохранить состояние сбора (ветка state, без истории)
+      - name: Сохранить состояние сбора
         id: save_state
-        if: always()
+        if: ${{ !cancelled() && steps.load_state.outcome == 'success' }}
         run: |
-          [ -f state/props.json ] || { echo "состояния нет — пропуск"; exit 0; }
-          cd state
-          git init -q -b state
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          git add -A
-          git commit -qm "Состояние сбора $(date -u +%F)"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" state
+          test -f state/props.json
+          git -C state config user.name 'site-data bot'
+          git -C state config user.email 'actions@users.noreply.github.com'
+          git -C state add -A
+          if git -C state diff --cached --quiet; then exit 0; fi
+          git -C state commit -m "Состояние сбора $(date -u +%F)"
+          git -C state push origin HEAD:state
       - name: Проверить итог обновления и показать ошибки
         if: always()
         env:
           OUTCOME_SAVE_MACRO: ${{ steps.save_macro.outcome }}
           OUTCOME_COUPONS: ${{ steps.coupons.outcome }}
           OUTCOME_SAVE_OPTIONS: ${{ steps.save_options.outcome }}
-          OUTCOME_OTHER: ${{ steps.other_data.outcome }}
+          OUTCOME_LOAD_STATE: ${{ steps.load_state.outcome }}
+          OUTCOME_MOEX_CERT: ${{ steps.moex_cert.outcome }}
+          OUTCOME_CURVE: ${{ steps.curve.outcome }}
+          OUTCOME_SAVE_CURVE: ${{ steps.save_curve.outcome }}
+          OUTCOME_BONDS: ${{ steps.bonds.outcome }}
+          OUTCOME_DIVIDENDS: ${{ steps.dividends.outcome }}
+          OUTCOME_SHARES: ${{ steps.shares.outcome }}
+          OUTCOME_FUNDS: ${{ steps.funds.outcome }}
+          OUTCOME_FUTURES: ${{ steps.futures.outcome }}
+          OUTCOME_OPTIONS: ${{ steps.options.outcome }}
+          OUTCOME_DOHOD: ${{ steps.dohod.outcome }}
           OUTCOME_CPI_SAAR: ${{ steps.cpi_saar.outcome }}
           OUTCOME_CPI_YOY: ${{ steps.cpi_yoy.outcome }}
           OUTCOME_CPI_HISTORY: ${{ steps.cpi_history.outcome }}
           OUTCOME_MACRO: ${{ steps.macro_data.outcome }}
           OUTCOME_OPTIONS: ${{ steps.option_boards.outcome }}
+          OUTCOME_OPTIONS_COVERAGE: ${{ steps.option_boards.outputs.coverage }}
           OUTCOME_SAVE: ${{ steps.save_data.outcome }}
           OUTCOME_STATE: ${{ steps.save_state.outcome }}
         run: |
@@ -433,12 +530,23 @@ jobs:
               "OUTCOME_SAVE_MACRO|Публикация инфляции и макроданных" \
               "OUTCOME_COUPONS|Купоны" \
               "OUTCOME_SAVE_OPTIONS|Публикация досок опционов" \
-              "OUTCOME_OTHER|Остальные наборы данных" \
+              "OUTCOME_LOAD_STATE|Загрузка состояния" \
+              "OUTCOME_MOEX_CERT|Сертификат Мосбиржи" \
+              "OUTCOME_CURVE|Кривая ОФЗ" \
+              "OUTCOME_SAVE_CURVE|Публикация кривой" \
+              "OUTCOME_BONDS|Облигации" \
+              "OUTCOME_DIVIDENDS|Собрать дивиденды" \
+              "OUTCOME_SHARES|Собрать акции" \
+              "OUTCOME_FUNDS|Собрать фонды" \
+              "OUTCOME_FUTURES|Собрать фьючерсы" \
+              "OUTCOME_OPTIONS|Собрать список опционов" \
+              "OUTCOME_DOHOD|Собрать доходность активов" \
               "OUTCOME_CPI_SAAR|Инфляция SAAR" \
               "OUTCOME_CPI_YOY|Годовая инфляция ИПЦ" \
               "OUTCOME_CPI_HISTORY|Инфляция по годам" \
               "OUTCOME_MACRO|Ожидания, тренд и M2" \
               "OUTCOME_OPTIONS|Доски опционов" \
+              "OUTCOME_OPTIONS_COVERAGE|Полнота досок и множителей" \
               "OUTCOME_SAVE|Публикация файлов" \
               "OUTCOME_STATE|Сохранение состояния"; do
               key=${pair%%|*}

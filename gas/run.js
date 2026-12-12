@@ -230,6 +230,7 @@ function write(key, s) { fs.mkdirSync(DATA, { recursive: true }); fs.writeFileSy
 
 const want = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(JOBS);
 const report = [];
+const incomplete = [];
 for (const k of want) {
   const job = JOBS[k];
   if (!job) { console.log('нет такого набора:', k); continue; }
@@ -242,6 +243,7 @@ for (const k of want) {
     pending.length = 0;
     if (job.out) job.out();
   } catch (e) { err = String(e && e.stack || e); console.log('  ОШИБКА: ' + err); }
+  if (err || !saved[k]) incomplete.push(k);
   const sec = Math.round((Date.now() - t0) / 1000);
   report.push(k + ': ' + (err ? 'ошибка' : saved[k] ? 'готово, ' + Math.round(saved[k] / 1024) + ' КБ' : 'файл не обновлён') + ', ' + sec + ' с');
 }
@@ -278,3 +280,8 @@ const old = fs.existsSync(jf) ? fs.readFileSync(jf, 'utf8').split('\n').filter(B
 fs.writeFileSync(jf, old.concat(journal).slice(-2000).join('\n') + '\n');
 console.log('\nИтог:\n' + report.join('\n'));
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Сбор на GitHub\n' + report.map(r => '- ' + r).join('\n') + '\n');
+
+if (process.env.GAS_REQUIRE_OUTPUT === '1' && incomplete.length) {
+  console.error('Нет нового файла или сбор завершился с ошибкой: ' + incomplete.join(', '));
+  process.exitCode = 1;
+}
