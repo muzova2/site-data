@@ -15,6 +15,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  issues: write
 concurrency:
   group: update-data
   cancel-in-progress: false
@@ -25,6 +26,8 @@ jobs:
       GAS_REQUIRE_OUTPUT: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Инфляция без сезонности (SAAR) и базовая инфляция из файла Банка России
         id: cpi_saar
         continue-on-error: true
@@ -189,29 +192,14 @@ jobs:
           CPI_HISTORY: ${{ steps.cpi_history.outcome }}
           MACRO: ${{ steps.macro_data.outcome }}
         run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
+          paths=()
           if [ "$CPI_SAAR" = success ] && [ "$CPI_YOY" = success ] && [ "$CPI_HISTORY" = success ]; then
-            git add -- data/cpi.json
-          else
-            git restore -- data/cpi.json
+            paths+=(data/cpi.json)
           fi
           if [ "$MACRO" = success ]; then
-            git add -- data/macro.json
-          else
-            git restore -- data/macro.json
+            paths+=(data/macro.json)
           fi
-          if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Инфляция и макроданные $(date -u +%F)"
-          for attempt in 1 2 3; do
-            if git push; then exit 0; fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            if ! git pull --rebase origin main; then
-              git rebase --abort || true
-              exit 1
-            fi
-            sleep 5
-          done
+          bash .github/scripts/publish-site-data.sh "Инфляция и макроданные $(date -u +%F)" "${paths[@]}"
       - name: Загрузить состояние предыдущего сбора
         id: load_state
         continue-on-error: true
@@ -290,20 +278,7 @@ jobs:
         id: save_curve
         continue-on-error: true
         # Котировки валют и индексы собираются отдельным частым workflow и не ждут кривую.
-        run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          git add data/curve.json
-          if git diff --cached --quiet; then echo "кривая не изменилась"; else git commit -m "Кривая ОФЗ $(date -u +%F)"; fi
-          for attempt in 1 2 3; do
-            if git push; then exit 0; fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            if ! git pull --rebase origin main; then
-              git rebase --abort || true
-              exit 1
-            fi
-            sleep 5
-          done
+        run: bash .github/scripts/publish-site-data.sh "Кривая ОФЗ $(date -u +%F)" data/curve.json
       - name: Собрать облигации
         id: bonds
         # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
@@ -365,20 +340,9 @@ jobs:
         id: save_data
         continue-on-error: true
         run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          # Рынок ведёт market-data.yml; не включать его снимки этого запуска в общий коммит.
-          git add data/ ':(exclude)data/fx.json' ':(exclude)data/indices.json' ':(exclude)data/cpi.json' ':(exclude)data/macro.json'
-          git diff --cached --quiet || git commit -m "Данные $(date -u +%F)"
-          for attempt in 1 2 3; do
-            if git push; then exit 0; fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            if ! git pull --rebase origin main; then
-              git rebase --abort || true
-              exit 1
-            fi
-            sleep 5
-          done
+          bash .github/scripts/publish-site-data.sh "Данные $(date -u +%F)" \
+            data/bonds.json data/coupons.json data/dividends.json data/shares.json \
+            data/funds.json data/futures.json data/options.json data/dohod.json
       - name: Доски опционов (запасной снимок для страницы «Опционы»)
         id: option_boards
         if: ${{ !cancelled() }}
@@ -470,20 +434,7 @@ jobs:
         id: save_options
         if: ${{ !cancelled() && steps.option_boards.outcome == 'success' }}
         run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          git add -- data/optboard/
-          if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Доски опционов $(date -u +%F)"
-          for attempt in 1 2 3; do
-            if git push; then exit 0; fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            if ! git pull --rebase origin main; then
-              git rebase --abort || true
-              exit 1
-            fi
-            sleep 5
-          done
+          bash .github/scripts/publish-site-data.sh "Доски опционов $(date -u +%F)" data/optboard/*.json
       - name: Сохранить состояние сбора
         id: save_state
         if: ${{ !cancelled() && steps.load_state.outcome == 'success' }}
@@ -495,8 +446,15 @@ jobs:
           if git -C state diff --cached --quiet; then exit 0; fi
           git -C state commit -m "Состояние сбора $(date -u +%F)"
           git -C state push origin HEAD:state
+      - name: Проверить опубликованные файлы сайта
+        id: verify_site
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 7
+        run: python3 .github/scripts/verify-site-data.py
       - name: Проверить итог обновления и показать ошибки
-        if: always()
+        id: result
+        if: ${{ !cancelled() }}
         env:
           OUTCOME_SAVE_MACRO: ${{ steps.save_macro.outcome }}
           OUTCOME_COUPONS: ${{ steps.coupons.outcome }}
@@ -519,6 +477,7 @@ jobs:
           OUTCOME_OPTIONS: ${{ steps.option_boards.outcome }}
           OUTCOME_OPTIONS_COVERAGE: ${{ steps.option_boards.outputs.coverage }}
           OUTCOME_SAVE: ${{ steps.save_data.outcome }}
+          OUTCOME_VERIFY_SITE: ${{ steps.verify_site.outcome }}
           OUTCOME_STATE: ${{ steps.save_state.outcome }}
         run: |
           failed=0
@@ -548,6 +507,7 @@ jobs:
               "OUTCOME_OPTIONS|Доски опционов" \
               "OUTCOME_OPTIONS_COVERAGE|Полнота досок и множителей" \
               "OUTCOME_SAVE|Публикация файлов" \
+              "OUTCOME_VERIFY_SITE|Проверка файлов на GitHub Pages" \
               "OUTCOME_STATE|Сохранение состояния"; do
               key=${pair%%|*}
               label=${pair#*|}
@@ -562,3 +522,27 @@ jobs:
             echo "::error::Некоторые этапы обновления завершились с ошибкой. Подробности в сводке запуска."
           fi
           exit "$failed"
+      - name: Оповестить о сбое обновления
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v7
+        env:
+          RESULT: ${{ steps.result.outcome }}
+        with:
+          script: |
+            const title = '[Данные сайта] Обновление не прошло полностью';
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', per_page: 100
+            });
+            const issue = open.find(item => item.title === title && !item.pull_request);
+            if (process.env.RESULT !== 'success' && !issue) {
+              await github.rest.issues.create({
+                ...context.repo,
+                title,
+                body: 'Проверьте сводку сбора и публикации.\n\n' +
+                  context.serverUrl + '/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId
+              });
+            } else if (process.env.RESULT === 'success' && issue) {
+              await github.rest.issues.update({
+                ...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'completed'
+              });
+            }

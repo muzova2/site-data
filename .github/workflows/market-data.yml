@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Сохранить опубликованный файл для отката
         run: mkdir -p /tmp/market-old && cp data/fx.json /tmp/market-old/fx.json
       - name: Установить корневой сертификат Мосбиржи
@@ -56,19 +58,10 @@ jobs:
         run: python3 collector/validate_market.py fx data/fx.json /tmp/market-old/fx.json
       - name: Опубликовать валюты
         if: steps.collect.outcome == 'success' && steps.moex.outcome == 'success' && steps.validate.outcome == 'success'
-        run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          git add data/fx.json
-          if git diff --cached --quiet; then echo "валюты не изменились"; exit 0; fi
-          git commit -m "Валюты $(date -u +%F %H:%M)"
-          pushed=false
-          for i in 1 2 3; do
-            if git push; then pushed=true; break; fi
-            git pull -q --rebase -X theirs origin main || git rebase --abort
-            sleep 5
-          done
-          test "$pushed" = true
+        run: bash .github/scripts/publish-site-data.sh "Валюты $(date -u +%F %H:%M)" data/fx.json
+      - name: Проверить файл на сайте
+        timeout-minutes: 7
+        run: python3 .github/scripts/verify-site-data.py
       - name: Зафиксировать неуспешный сбор
         if: always()
         run: |
@@ -82,6 +75,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Сохранить опубликованный файл для отката
         run: mkdir -p /tmp/market-old && cp data/indices.json /tmp/market-old/indices.json
       - name: Установить корневой сертификат Мосбиржи
@@ -115,19 +110,10 @@ jobs:
         run: python3 collector/validate_market.py indices data/indices.json /tmp/market-old/indices.json
       - name: Опубликовать индексы
         if: steps.collect.outcome == 'success' && steps.validate.outcome == 'success'
-        run: |
-          git config user.name 'site-data bot'
-          git config user.email 'actions@users.noreply.github.com'
-          git add data/indices.json
-          if git diff --cached --quiet; then echo "индексы не изменились"; exit 0; fi
-          git commit -m "Индексы $(date -u +%F %H:%M)"
-          pushed=false
-          for i in 1 2 3; do
-            if git push; then pushed=true; break; fi
-            git pull -q --rebase -X theirs origin main || git rebase --abort
-            sleep 5
-          done
-          test "$pushed" = true
+        run: bash .github/scripts/publish-site-data.sh "Индексы $(date -u +%F %H:%M)" data/indices.json
+      - name: Проверить файл на сайте
+        timeout-minutes: 7
+        run: python3 .github/scripts/verify-site-data.py
       - name: Зафиксировать неуспешный сбор
         if: always()
         run: |
