@@ -224,8 +224,12 @@ const JOBS = {
     fn: 'refreshBonds',
     args: [true],
     out: collected => {
-      if (collected) write('bonds', ctx.bondsJson_());
-      else console.log('  облигации: новый снимок не собран, файл не заменяем');
+      if (!collected) {
+        console.log('  облигации: новый снимок не собран, файл не заменяем');
+        return false;
+      }
+      write('bonds', ctx.bondsJson_());
+      return collected.complete;
     },
   },
   coupons: { fn: 'refreshCoupons' },
@@ -244,15 +248,20 @@ for (const k of want) {
   const t0 = Date.now();
   console.log('== ' + k + ' (' + job.fn + ')');
   let err = '';
+  let partial = false;
   try {
     const collected = ctx[job.fn](...(job.args || []));
     for (let i = 0; pending.length && i < 30; i++) { const fn = pending.shift(); console.log('  догрузка: ' + fn); ctx[fn](); }
     pending.length = 0;
-    if (job.out) job.out(collected);
+    if (job.out) partial = job.out(collected) === false && Boolean(saved[k]);
   } catch (e) { err = String(e && e.stack || e); console.log('  ОШИБКА: ' + err); }
-  if (err || !saved[k]) incomplete.push(k);
+  if (err || !saved[k] || partial) incomplete.push(k);
   const sec = Math.round((Date.now() - t0) / 1000);
-  report.push(k + ': ' + (err ? 'ошибка' : saved[k] ? 'готово, ' + Math.round(saved[k] / 1024) + ' КБ' : 'файл не обновлён') + ', ' + sec + ' с');
+  let result = 'файл не обновлён';
+  if (err) result = 'ошибка';
+  else if (partial) result = 'частично обновлён: записан рыночный снимок, справочник или обороты неполные';
+  else if (saved[k]) result = 'готово, ' + Math.round(saved[k] / 1024) + ' КБ';
+  report.push(k + ': ' + result + ', ' + sec + ' с');
 }
 
 // ---------- новые эмитенты → лист «Рейтинги» в Google ----------
@@ -289,6 +298,6 @@ console.log('\nИтог:\n' + report.join('\n'));
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Сбор на GitHub\n' + report.map(r => '- ' + r).join('\n') + '\n');
 
 if (process.env.GAS_REQUIRE_OUTPUT === '1' && incomplete.length) {
-  console.error('Нет нового файла или сбор завершился с ошибкой: ' + incomplete.join(', '));
+  console.error('Нет нового файла, сбор завершился с ошибкой или данные неполные: ' + incomplete.join(', '));
   process.exitCode = 1;
 }

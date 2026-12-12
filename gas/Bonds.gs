@@ -177,7 +177,7 @@ function refreshBonds(deferFollowup) {
       againBonds_();
     }
   }
-  return true;
+  return { complete: left === 0 && day >= today };
 }
 
 function againBonds_() {
