@@ -46,7 +46,7 @@ jobs:
           EXEC='https://script.google.com/macros/s/AKfycbyQammVyKFaW1iym9aCJV7lxRWvePm8T4xx5wkstlF56SHBSVNlfsji4BX7AXXq_YAG/exec'
           mkdir -p data /tmp/old
           cp data/*.json /tmp/old/ 2>/dev/null || true   # 24.11.2026: вчерашние файлы — для проверки ниже
-          for k in dividends bonds shares funds indices curve coupons fx futures options dohod; do
+          for k in dividends bonds shares funds coupons futures options dohod; do
             if [ "$k" = dividends ]; then q=''; else q="?d=$k"; fi
             for i in 1 2 3; do
               if curl -sSL --max-time 120 "$EXEC$q" -o "/tmp/$k.json" && python3 -c "import json,sys; d=json.load(open('/tmp/$k.json')); sys.exit(0 if isinstance(d,dict) and d else 1)"; then
@@ -60,11 +60,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         run: node gas/run.js curve
-      - name: Обновить валюты
-        # Валютные данные запускаются отдельно, чтобы тайм-аут купонов не оставлял старые курсы.
-        continue-on-error: true
-        timeout-minutes: 8
-        run: node gas/run.js fx
       - name: Проверка — не потерялись ли позиции по сравнению со вчерашним днём
         # 24.11.2026: если в свежем файле не хватает позиций (курсы — по id) или строк стало заметно меньше (больше чем на 10 %),
         # возвращаем вчерашнее, чтобы страницы не ломались из-за частичного сбоя источника.
@@ -93,27 +88,14 @@ jobs:
                   shutil.copy(o, p)
                   print(f, 'строк стало', len(new['rows']), 'вместо', len(old['rows']), '— оставлен вчерашний файл')
           PY
-      - name: Опубликовать рыночные данные сразу
-        # Сначала публикуем кривую и валюты; история биржевых котировок собирается после коммита.
+      - name: Опубликовать кривую сразу
+        # Котировки валют и индексы собираются отдельным частым workflow и не ждут кривую.
         run: |
           git config user.name 'site-data bot'
           git config user.email 'actions@users.noreply.github.com'
-          git add data/curve.json data/fx.json
-          if git diff --cached --quiet; then echo "рыночные файлы не изменились"; else git commit -m "Рыночные данные $(date -u +%F)"; fi
+          git add data/curve.json
+          if git diff --cached --quiet; then echo "кривая не изменилась"; else git commit -m "Кривая ОФЗ $(date -u +%F)"; fi
           for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
-      - name: Курсы с Мосбиржи напрямую (юань, золото, серебро, биткоин, эфир)
-        # 24.11.2026: 23.11 Мосбиржа перестала отвечать Google, курсы пришли без этих позиций и главная сайта опустела.
-        # Теперь GitHub сам берёт их с биржи; при сбое остаётся прежняя позиция (её вернёт следующий шаг).
-        continue-on-error: true
-        timeout-minutes: 8
-        run: python3 collector/fx_moex.py data/fx.json
-      - name: Сначала обновить индексы
-        # Сбор истории индексов и составов MOEX занимает больше 8 минут; тайм-аут не должен молча оставлять старый файл.
-        timeout-minutes: 25
-        run: |
-          git clone -q --depth 1 -b state "https://github.com/${{ github.repository }}" state 2>/dev/null || mkdir -p state
-          rm -rf state/.git
-          node gas/run.js indices
       - name: Остальные наборы данных
         # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
         continue-on-error: true
