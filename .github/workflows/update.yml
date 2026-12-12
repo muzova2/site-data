@@ -97,6 +97,7 @@ jobs:
           if git diff --cached --quiet; then echo "кривая не изменилась"; else git commit -m "Кривая ОФЗ $(date -u +%F)"; fi
           for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
       - name: Остальные наборы данных
+        id: other_data
         # Медленные наборы могут не завершиться за лимит; важные данные рынка уже собраны выше.
         continue-on-error: true
         timeout-minutes: 45
@@ -104,6 +105,7 @@ jobs:
           TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
         run: node gas/run.js bonds coupons dividends shares funds futures options dohod
       - name: Инфляция без сезонности (SAAR) и базовая инфляция из файла Банка России
+        id: cpi_saar
         continue-on-error: true
         run: |
           pip install -q openpyxl
@@ -126,6 +128,7 @@ jobs:
           print('cpi:', d['month'], d['saar'], d['core_saar'])
           PY
       - name: Годовая инфляция (ИПЦ, г/г) из таблицы Банка России «Инфляция и ключевая ставка»
+        id: cpi_yoy
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -146,6 +149,7 @@ jobs:
           print('yoy:', d['yoy_month'], d['yoy'], 'месяцем раньше', d['yoy_prev'])
           PY
       - name: Инфляция по годам и с начала года (для страницы «Инфляция по годам»)
+        id: cpi_history
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -180,6 +184,7 @@ jobs:
           print('ytd:', last, d['ytd']['v'], '| годы:', min(annual), '…', max(annual), annual[max(annual)])
           PY
       - name: Ожидания населения, трендовая инфляция и денежная масса M2 (Банк России)
+        id: macro_data
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -255,6 +260,7 @@ jobs:
               json.dump(d, open(p, 'w'), ensure_ascii=False)
           PY
       - name: Доски опционов (запасной снимок для страницы «Опционы»)
+        id: option_boards
         continue-on-error: true
         run: |
           python3 - <<'PY'
@@ -315,6 +321,7 @@ jobs:
           assert by, 'биржа не отдала ни одной доски'
           PY
       - name: Сохранить
+        id: save_data
         run: |
           git config user.name 'site-data bot'
           git config user.email 'actions@users.noreply.github.com'
@@ -324,6 +331,7 @@ jobs:
           # 24.11.2026: если за время запуска в main что-то загрузили, подтянуть и повторить (иначе push отклоняется)
           for i in 1 2 3; do git push && break; git pull -q --rebase -X theirs origin main || git rebase --abort; sleep 5; done
       - name: Сохранить состояние сбора (ветка state, без истории)
+        id: save_state
         if: always()
         run: |
           [ -f state/props.json ] || { echo "состояния нет — пропуск"; exit 0; }
@@ -334,3 +342,40 @@ jobs:
           git add -A
           git commit -qm "Состояние сбора $(date -u +%F)"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" state
+      - name: Проверить итог обновления и показать ошибки
+        if: always()
+        env:
+          OUTCOME_OTHER: ${{ steps.other_data.outcome }}
+          OUTCOME_CPI_SAAR: ${{ steps.cpi_saar.outcome }}
+          OUTCOME_CPI_YOY: ${{ steps.cpi_yoy.outcome }}
+          OUTCOME_CPI_HISTORY: ${{ steps.cpi_history.outcome }}
+          OUTCOME_MACRO: ${{ steps.macro_data.outcome }}
+          OUTCOME_OPTIONS: ${{ steps.option_boards.outcome }}
+          OUTCOME_SAVE: ${{ steps.save_data.outcome }}
+          OUTCOME_STATE: ${{ steps.save_state.outcome }}
+        run: |
+          failed=0
+          {
+            echo "## Проверка обновления данных"
+            echo "| Этап | Результат |"
+            echo "|---|---|"
+            for pair in \
+              "OUTCOME_OTHER|Остальные наборы данных" \
+              "OUTCOME_CPI_SAAR|Инфляция SAAR" \
+              "OUTCOME_CPI_YOY|Годовая инфляция ИПЦ" \
+              "OUTCOME_CPI_HISTORY|Инфляция по годам" \
+              "OUTCOME_MACRO|Ожидания, тренд и M2" \
+              "OUTCOME_OPTIONS|Доски опционов" \
+              "OUTCOME_SAVE|Публикация файлов" \
+              "OUTCOME_STATE|Сохранение состояния"; do
+              key=${pair%%|*}
+              label=${pair#*|}
+              outcome=${!key}
+              echo "| $label | $outcome |"
+              if [ "$outcome" != success ]; then
+                echo "::error::$label: $outcome"
+                failed=1
+              fi
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
