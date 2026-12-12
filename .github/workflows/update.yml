@@ -373,9 +373,11 @@ jobs:
               outcome=${!key}
               echo "| $label | $outcome |"
               if [ "$outcome" != success ]; then
-                echo "::error::$label: $outcome"
                 failed=1
               fi
             done
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::Некоторые этапы обновления завершились с ошибкой. Подробности в сводке запуска."
+          fi
           exit "$failed"
