@@ -1,0 +1,178 @@
+name: Обновить котировки
+on:
+  schedule:
+    # Частые запуски в дни торгов; отдельный workflow не ждёт кривую ОФЗ или большой сбор данных.
+    - cron: '7,37 6-21 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+  actions: read
+concurrency:
+  group: update-market-data
+  cancel-in-progress: false
+
+jobs:
+  fx:
+    name: Валюты и металлы
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сохранить опубликованный файл для отката
+        run: mkdir -p /tmp/market-old && cp data/fx.json /tmp/market-old/fx.json
+      - name: Установить корневой сертификат Мосбиржи
+        continue-on-error: true
+        run: |
+          PIN='8F:F9:15:CC:AB:7B:C1:6F:8C:5C:80:99:D5:3E:0E:11:5B:3A:EC:2F'
+          mkdir -p /tmp/chain && cd /tmp/chain
+          echo | openssl s_client -showcerts -connect iss.moex.com:443 -servername iss.moex.com 2>/dev/null \
+            | awk '/BEGIN CERTIFICATE/{n++; p=1} p{print > ("c" n ".pem")} /END CERTIFICATE/{p=0; close("c" n ".pem")}'
+          for f in c*.pem; do
+            fp=$(openssl x509 -in "$f" -noout -fingerprint -sha1 | cut -d= -f2)
+            if [ "$fp" = "$PIN" ]; then
+              sudo cp "$f" /usr/local/share/ca-certificates/russian_trusted_root_ca.crt
+              sudo update-ca-certificates
+              echo "корневой сертификат принят: $fp"
+              exit 0
+            fi
+          done
+          echo "корневой сертификат Мосбиржи не подтверждён"
+          exit 1
+      - name: Собрать валюты
+        id: collect
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js fx
+      - name: Добавить прямые котировки Мосбиржи
+        id: moex
+        continue-on-error: true
+        timeout-minutes: 8
+        run: python3 collector/fx_moex.py data/fx.json
+      - name: Проверить свежесть и состав валют
+        id: validate
+        continue-on-error: true
+        run: python3 collector/validate_market.py fx data/fx.json /tmp/market-old/fx.json
+      - name: Опубликовать валюты
+        if: steps.collect.outcome == 'success' && steps.moex.outcome == 'success' && steps.validate.outcome == 'success'
+        run: |
+          git config user.name 'site-data bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add data/fx.json
+          if git diff --cached --quiet; then echo "валюты не изменились"; exit 0; fi
+          git commit -m "Валюты $(date -u +%F %H:%M)"
+          pushed=false
+          for i in 1 2 3; do
+            if git push; then pushed=true; break; fi
+            git pull -q --rebase -X theirs origin main || git rebase --abort
+            sleep 5
+          done
+          test "$pushed" = true
+      - name: Зафиксировать неуспешный сбор
+        if: always()
+        run: |
+          if [ "${{ steps.collect.outcome }}" != success ] || [ "${{ steps.moex.outcome }}" != success ] || [ "${{ steps.validate.outcome }}" != success ]; then
+            echo "Сбор или проверка валют не прошли" >&2
+            exit 1
+          fi
+
+  indices:
+    name: Индексы
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Сохранить опубликованный файл для отката
+        run: mkdir -p /tmp/market-old && cp data/indices.json /tmp/market-old/indices.json
+      - name: Установить корневой сертификат Мосбиржи
+        continue-on-error: true
+        run: |
+          PIN='8F:F9:15:CC:AB:7B:C1:6F:8C:5C:80:99:D5:3E:0E:11:5B:3A:EC:2F'
+          mkdir -p /tmp/chain && cd /tmp/chain
+          echo | openssl s_client -showcerts -connect iss.moex.com:443 -servername iss.moex.com 2>/dev/null \
+            | awk '/BEGIN CERTIFICATE/{n++; p=1} p{print > ("c" n ".pem")} /END CERTIFICATE/{p=0; close("c" n ".pem")}'
+          for f in c*.pem; do
+            fp=$(openssl x509 -in "$f" -noout -fingerprint -sha1 | cut -d= -f2)
+            if [ "$fp" = "$PIN" ]; then
+              sudo cp "$f" /usr/local/share/ca-certificates/russian_trusted_root_ca.crt
+              sudo update-ca-certificates
+              echo "корневой сертификат принят: $fp"
+              exit 0
+            fi
+          done
+          echo "корневой сертификат Мосбиржи не подтверждён"
+          exit 1
+      - name: Собрать индексы
+        id: collect
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js indices
+      - name: Проверить свежесть и состав индексов
+        id: validate
+        continue-on-error: true
+        run: python3 collector/validate_market.py indices data/indices.json /tmp/market-old/indices.json
+      - name: Опубликовать индексы
+        if: steps.collect.outcome == 'success' && steps.validate.outcome == 'success'
+        run: |
+          git config user.name 'site-data bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add data/indices.json
+          if git diff --cached --quiet; then echo "индексы не изменились"; exit 0; fi
+          git commit -m "Индексы $(date -u +%F %H:%M)"
+          pushed=false
+          for i in 1 2 3; do
+            if git push; then pushed=true; break; fi
+            git pull -q --rebase -X theirs origin main || git rebase --abort
+            sleep 5
+          done
+          test "$pushed" = true
+      - name: Зафиксировать неуспешный сбор
+        if: always()
+        run: |
+          if [ "${{ steps.collect.outcome }}" != success ] || [ "${{ steps.validate.outcome }}" != success ]; then
+            echo "Сбор или проверка индексов не прошли" >&2
+            exit 1
+          fi
+
+  notify:
+    name: Уведомить о сбое или закрыть оповещение
+    if: always()
+    needs: [fx, indices]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          FX_RESULT: ${{ needs.fx.result }}
+          INDICES_RESULT: ${{ needs.indices.result }}
+        with:
+          script: |
+            const checks = [
+              { job: 'fx', title: '[Котировки] Валюты не обновились' },
+              { job: 'indices', title: '[Котировки] Индексы не обновились' },
+            ];
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', per_page: 100
+            });
+            for (const check of checks) {
+              const issue = open.find(x => x.title === check.title);
+              const result = check.job === 'fx' ? process.env.FX_RESULT : process.env.INDICES_RESULT;
+              if (result !== 'success') {
+                if (!issue) {
+                  await github.rest.issues.create({
+                    ...context.repo,
+                    title: check.title,
+                    assignees: [context.actor],
+                    body: 'Автоматическая проверка свежести, состава или публикации котировок завершилась ошибкой.\n\n' +
+                      'Запуск: ' + context.serverUrl + '/' + context.repo.owner + '/' + context.repo.repo +
+                      '/actions/runs/' + context.runId + '\n\nПосле устранения сбоя успешный запуск закроет это оповещение.'
+                  });
+                }
+              } else if (issue) {
+                await github.rest.issues.update({
+                  ...context.repo, issue_number: issue.number, state: 'closed',
+                  state_reason: 'completed'
+                });
+              }
+            }
