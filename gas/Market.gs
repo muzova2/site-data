@@ -580,7 +580,9 @@ var FX_METALS = [['1', 'AU', 'Золото, за грамм'], ['2', 'AG', 'Се
 var FX_MOEX = [['CNYRUB_TOM', 'Юань на бирже'], ['GLDRUB_TOM', 'Золото на бирже, за грамм'], ['SLVRUB_TOM', 'Серебро на бирже, за грамм']];
 var FX_CRYPTO = [['MOEXBTC', 'Биткоин, индекс МосБиржи'], ['MOEXETH', 'Эфир, индекс МосБиржи']];
 var FX_BASE = '2014-01-01';
+var FX_CBR_CACHE_ = {};
 function cbrText_(url) {
+  if (Object.prototype.hasOwnProperty.call(FX_CBR_CACHE_, url)) return FX_CBR_CACHE_[url];
   var r = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
   return r.getResponseCode() === 200 ? r.getContentText('windows-1251') : '';
 }
@@ -631,6 +633,10 @@ function fxMoexSeries_(engine, market, id, today) {
 }
 function refreshFx() {
   var today = ymd_(new Date()), till = Utilities.formatDate(new Date(Date.now() + 864e5), 'Europe/Moscow', 'dd/MM/yyyy'), items = [], fails = [];   // по завтра: ЦБ публикует курс на завтра около 15:30 МСК
+  var urls = FX_CBR.map(function (c) { return 'https://www.cbr.ru/scripts/XML_dynamic.asp?date_req1=01/01/2014&date_req2=' + till + '&VAL_NM_RQ=' + c[1]; });
+  urls.push('https://www.cbr.ru/scripts/xml_metall.asp?date_req1=01/01/2014&date_req2=' + till);
+  try { UrlFetchApp.fetchAll(urls.map(function (url) { return { url: url, muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } }; })).forEach(function (r, i) { FX_CBR_CACHE_[urls[i]] = r.getResponseCode() === 200 ? r.getContentText('windows-1251') : ''; }); }
+  catch (e) { log_('Курсы: параллельный запрос ЦБ завершился ошибкой: ' + e); }
   FX_CBR.forEach(function (c) {
     var xml = '', series = [], re = /<Record Date="(\d\d\.\d\d\.\d{4})"[^>]*>\s*<Nominal>(\d+)<\/Nominal>\s*<Value>([\d,]+)<\/Value>(?:\s*<VunitRate>([\d,]+)<\/VunitRate>)?/g, m;
     try { xml = cbrText_('https://www.cbr.ru/scripts/XML_dynamic.asp?date_req1=01/01/2014&date_req2=' + till + '&VAL_NM_RQ=' + c[1]); } catch (e) {}
