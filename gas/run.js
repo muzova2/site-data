@@ -31,7 +31,7 @@ function curlMany(reqs) {
     for (const k of Object.keys(h)) cfg.push('header = ' + JSON.stringify(k + ': ' + h[k]));
     if (r.followRedirects !== false) cfg.push('location');
     // после «next» curl сбрасывает параметры запроса, поэтому они повторяются у каждого
-    cfg.push('compressed', 'max-time = 90', 'retry = 2', 'write-out = "%{response_code} %{filename_effective}\\n"');
+    cfg.push('compressed', 'max-time = 30', 'retry = 0', 'write-out = "%{response_code} %{filename_effective}\\n"');
   });
   fs.writeFileSync(path.join(dir, 'cfg'), cfg.join('\n') + '\n');
   let out = '';
