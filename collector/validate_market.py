@@ -86,10 +86,12 @@ def validate(kind: str, new: dict, old: dict | None):
             age = business_days_old(date_value)
             if age > 1:
                 raise ValueError(f"required index {sid} quote is {age} business days old ({date_value})")
+        # 15.12.2026: secondary indices (e.g. MREDC) can go days without a new value; that must not
+        # block the whole file. Only IMOEX, RTSI and RGBI are strict (checked above).
         for sid, date_value in source_dates.items():
             age = business_days_old(date_value)
             if age > 3:
-                raise ValueError(f"index {sid} quote is {age} business days old ({date_value})")
+                print(f"::warning::index {sid} quote is {age} business days old ({date_value}); kept, not blocking")
 
 def main():
     if len(sys.argv) != 4 or sys.argv[1] not in ("fx", "indices"):
