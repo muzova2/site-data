@@ -35,6 +35,22 @@ for attempt in 1 2 3; do
 
   for path in "${paths[@]}"; do
     if cmp -s "$root/$path" "$stage/$path"; then continue; fi
+    # 15.12.2026: never replace a published file with an older one (field "updated" goes back in time).
+    if [ -f "$stage/$path" ] && ! python3 - "$root/$path" "$stage/$path" <<'PY'
+import json, sys
+def stamp(p):
+    try:
+        d = json.load(open(p, encoding='utf-8'))
+    except Exception:
+        return ''
+    return str(d.get('updated') or '')[:10] if isinstance(d, dict) else ''
+new, old = stamp(sys.argv[1]), stamp(sys.argv[2])
+sys.exit(1 if new and old and new < old else 0)
+PY
+    then
+      echo "::warning::$path: updated older than the published file, kept the published one" >&2
+      continue
+    fi
     if ! git -C "$root" diff --quiet "$base" "$target" -- "$path"; then
       if git -C "$root" cat-file -e "$base:$path" 2>/dev/null && git -C "$root" diff --quiet "$base" -- "$path"; then
         # The collector kept its starting value; keep the version already on main.
