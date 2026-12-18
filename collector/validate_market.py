@@ -7,9 +7,15 @@ import shutil
 import sys
 from pathlib import Path
 
+MSK = dt.timezone(dt.timedelta(hours=3))
+
+def moscow_today() -> dt.date:
+    """Files are stamped with Moscow dates, so compare against Moscow today."""
+    return dt.datetime.now(MSK).date()
+
 def business_days_old(value: str, allow_future: bool = False) -> int:
     stamp = dt.date.fromisoformat(value[:10])
-    today = dt.datetime.now(dt.timezone.utc).date()
+    today = moscow_today()
     if stamp > today:
         if allow_future and (stamp - today).days <= 2:
             return 0
@@ -27,7 +33,7 @@ def load(path: Path):
         return json.load(f)
 
 def validate(kind: str, new: dict, old: dict | None):
-    now = dt.datetime.now(dt.timezone.utc).date()
+    now = moscow_today()
     updated = dt.date.fromisoformat(str(new.get("updated", ""))[:10])
     if updated > now or (now - updated).days > 1:
         raise ValueError(f"updated date is not current: {updated}")
