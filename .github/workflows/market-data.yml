@@ -182,6 +182,21 @@ jobs:
             exit 1
           fi
 
+  chislo:
+    name: Число дня
+    # 18.12.2026: выбирает «Число дня» на главную и ведёт историю, чтобы число не повторялось 7 дней.
+    needs: [fx, indices]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Выбрать число дня
+        run: node collector/chislo_day.js
+      - name: Опубликовать число дня
+        run: bash .github/scripts/publish-site-data.sh "Число дня $(date -u +%F %H:%M)" data/chislo.json
+
   notify:
     name: Уведомить о сбое или закрыть оповещение
     if: ${{ always() && (needs.fx.result != 'skipped' || needs.indices.result != 'skipped') }}
