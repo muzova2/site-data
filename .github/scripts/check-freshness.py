@@ -3,10 +3,11 @@
 # хотя за вечер их 4–6 и Мосбиржа часто не отвечает серверам GitHub. Теперь сбой — только если
 # опубликованный файл не обновлялся больше одного рабочего дня (инфляция и макро — больше трёх,
 # их источники ЦБ обновляет реже). Тот же порог, что «ок» в proverka.py навыка.
+# fx и indices собирает market-data.yml каждые 30 мин; здесь — страховка на случай, если он встал целиком (его письма «[Котировки]» в Gmail уходят под ярлык).
 # Праздники биржи не учитываются: в первый рабочий день после длинных праздников возможна ложная тревога.
 import datetime as dt, json, os, sys
 
-FILES = ['curve', 'bonds', 'coupons', 'dividends', 'shares', 'funds', 'futures', 'options', 'dohod', 'cpi', 'macro']
+FILES = ['fx', 'indices', 'curve', 'bonds', 'coupons', 'dividends', 'shares', 'funds', 'futures', 'options', 'dohod', 'cpi', 'macro']
 SLOW = {'cpi': 3, 'macro': 3}
 today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).date()
 
