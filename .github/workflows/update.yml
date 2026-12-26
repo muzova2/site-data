@@ -24,6 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GAS_REQUIRE_OUTPUT: '1'
+      # 27.12.2026: не больше 4 одновременных запросов к Мосбирже (было 12): похоже, биржа режет ответы под нагрузкой.
+      GAS_PARALLEL: '4'
+    outputs:
+      state: ${{ steps.save_state.outcome }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -246,33 +250,9 @@ jobs:
         timeout-minutes: 45
         run: node gas/run.js curve
       - name: Проверка — не потерялись ли позиции по сравнению со вчерашним днём
-        # 24.11.2026: если в свежем файле не хватает позиций (курсы — по id) или строк стало заметно меньше (больше чем на 10 %),
-        # возвращаем вчерашнее, чтобы страницы не ломались из-за частичного сбоя источника.
+        # 24.11.2026: при частичном сбое источника возвращаем вчерашнее (подробно — в самом скрипте).
         continue-on-error: true
-        run: |
-          python3 - <<'PY'
-          import json, os, shutil
-          for f in sorted(os.listdir('/tmp/old')):
-              p, o = 'data/' + f, '/tmp/old/' + f
-              if not os.path.exists(p):
-                  continue
-              try:
-                  new, old = json.load(open(p, encoding='utf-8')), json.load(open(o, encoding='utf-8'))
-              except Exception as e:
-                  print(f, 'не читается, оставлен вчерашний:', e); shutil.copy(o, p); continue
-              if not isinstance(new, dict) or not isinstance(old, dict):
-                  continue
-              if isinstance(new.get('items'), list) and isinstance(old.get('items'), list):
-                  have = {x.get('id') for x in new['items']}
-                  miss = [x for x in old['items'] if x.get('id') not in have]
-                  if miss:
-                      new['items'] += miss
-                      json.dump(new, open(p, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
-                      print(f, 'возвращены вчерашние позиции:', ', '.join(str(x.get('id')) for x in miss))
-              elif isinstance(new.get('rows'), list) and isinstance(old.get('rows'), list) and len(new['rows']) < 0.9 * len(old['rows']):
-                  shutil.copy(o, p)
-                  print(f, 'строк стало', len(new['rows']), 'вместо', len(old['rows']), '— оставлен вчерашний файл')
-          PY
+        run: python3 .github/scripts/keep-previous.py
       - name: Опубликовать кривую сразу
         id: save_curve
         continue-on-error: true
@@ -300,27 +280,6 @@ jobs:
         env:
           TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
         run: node gas/run.js dividends
-      - name: Собрать акции
-        id: shares
-        continue-on-error: true
-        timeout-minutes: 20
-        env:
-          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
-        run: node gas/run.js shares
-      - name: Собрать фонды
-        id: funds
-        continue-on-error: true
-        timeout-minutes: 20
-        env:
-          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
-        run: node gas/run.js funds
-      - name: Собрать фьючерсы
-        id: futures
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
-        run: node gas/run.js futures
       - name: Собрать список опционов
         id: options
         continue-on-error: true
@@ -340,8 +299,7 @@ jobs:
         continue-on-error: true
         run: |
           bash .github/scripts/publish-site-data.sh "Данные $(date -u +%F)" \
-            data/bonds.json data/coupons.json data/dividends.json data/shares.json \
-            data/funds.json data/futures.json data/options.json data/dohod.json
+            data/bonds.json data/coupons.json data/dividends.json data/options.json data/dohod.json
       - name: Доски опционов (запасной снимок для страницы «Опционы»)
         id: option_boards
         if: ${{ !cancelled() }}
@@ -451,7 +409,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 7
         run: python3 .github/scripts/verify-site-data.py
-      - name: Проверить итог обновления и показать ошибки
+      - name: Сводка этапов основного сбора
+        # 27.12.2026: неудачная попытка этапа — только предупреждение. Сбой запуска решает задание «check» по свежести файлов.
         id: result
         if: ${{ !cancelled() }}
         env:
@@ -464,9 +423,6 @@ jobs:
           OUTCOME_SAVE_CURVE: ${{ steps.save_curve.outcome }}
           OUTCOME_BONDS: ${{ steps.bonds.outcome }}
           OUTCOME_DIVIDENDS: ${{ steps.dividends.outcome }}
-          OUTCOME_SHARES: ${{ steps.shares.outcome }}
-          OUTCOME_FUNDS: ${{ steps.funds.outcome }}
-          OUTCOME_FUTURES: ${{ steps.futures.outcome }}
           OUTCOME_OPTION_LIST: ${{ steps.options.outcome }}
           OUTCOME_DOHOD: ${{ steps.dohod.outcome }}
           OUTCOME_CPI_SAAR: ${{ steps.cpi_saar.outcome }}
@@ -481,7 +437,7 @@ jobs:
         run: |
           failed=0
           {
-            echo "## Проверка обновления данных"
+            echo "## Основной сбор: этапы"
             echo "| Этап | Результат |"
             echo "|---|---|"
             for pair in \
@@ -494,9 +450,6 @@ jobs:
               "OUTCOME_SAVE_CURVE|Публикация кривой" \
               "OUTCOME_BONDS|Облигации" \
               "OUTCOME_DIVIDENDS|Собрать дивиденды" \
-              "OUTCOME_SHARES|Собрать акции" \
-              "OUTCOME_FUNDS|Собрать фонды" \
-              "OUTCOME_FUTURES|Собрать фьючерсы" \
               "OUTCOME_OPTION_LIST|Список опционов" \
               "OUTCOME_DOHOD|Собрать доходность активов" \
               "OUTCOME_CPI_SAAR|Инфляция SAAR" \
@@ -514,18 +467,181 @@ jobs:
               echo "| $label | $outcome |"
               if [ "$outcome" != success ]; then
                 failed=1
+                echo "::warning::$label: $outcome (следующая попытка за вечер может исправить)" >&2
               fi
             done
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$failed" -ne 0 ]; then
-            echo "::error::Некоторые этапы обновления завершились с ошибкой. Подробности в сводке запуска."
+
+  market:
+    # 27.12.2026: акции, фонды и фьючерсы — отдельным заданием, строго после основного:
+    # акциям нужен лист «Компании», который обновляет этап дивидендов, а состояние сбора одно на оба задания.
+    needs: update
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      GAS_REQUIRE_OUTPUT: '1'
+      GAS_PARALLEL: '4'
+    outputs:
+      state: ${{ steps.save_state.outcome }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Загрузить состояние после основного сбора
+        id: load_state
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: state
+          path: state
+      - name: Корневой сертификат Минцифры для Мосбиржи (сверка отпечатка)
+        id: moex_cert
+        # 24.11.2026: iss.moex.com перешёл на сертификат от Russian Trusted Sub CA (Минцифры); серверы GitHub и Google ему не доверяют.
+        # Берём корень из цепочки биржи и добавляем в доверенные, только если отпечаток совпадает с «Russian Trusted Root CA»
+        # из хранилища Windows Юлии (тот же, что в weekly.yml; действует до 28.02.2032).
+        continue-on-error: true
+        run: |
+          PIN='8F:F9:15:CC:AB:7B:C1:6F:8C:5C:80:99:D5:3E:0E:11:5B:3A:EC:2F'
+          mkdir -p /tmp/chain && cd /tmp/chain
+          echo | openssl s_client -showcerts -connect iss.moex.com:443 -servername iss.moex.com 2>/dev/null \
+            | awk '/BEGIN CERTIFICATE/{n++; p=1} p{print > ("c" n ".pem")} /END CERTIFICATE/{p=0; close("c" n ".pem")}'
+          for f in c*.pem; do
+            fp=$(openssl x509 -in "$f" -noout -fingerprint -sha1 | cut -d= -f2)
+            if [ "$fp" = "$PIN" ]; then
+              sudo cp "$f" /usr/local/share/ca-certificates/russian_trusted_root_ca.crt && sudo update-ca-certificates
+              echo "корневой сертификат принят: $fp"; exit 0
+            fi
+          done
+          echo "Отпечаток корневого сертификата не совпал — сертификат не добавлен"; exit 1
+      - name: Запомнить опубликованные файлы
+        # 15.12.2026: раньше здесь скачивались файлы из веб-приложения Google. Его пересчёт выключен 24.11,
+        # оно отдаёт данные за 23.11, и при сбое сборщика они уходили на сайт. Теперь берём только своё.
+        run: |
+          mkdir -p data /tmp/old
+          cp data/*.json /tmp/old/ 2>/dev/null || true
+      - name: Собрать акции
+        id: shares
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js shares
+      - name: Собрать фонды
+        id: funds
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js funds
+      - name: Собрать фьючерсы
+        id: futures
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          TINVEST_TOKEN: ${{ secrets.TINVEST_TOKEN }}
+        run: node gas/run.js futures
+      - name: Проверка — не потерялись ли позиции по сравнению со вчерашним днём
+        continue-on-error: true
+        run: python3 .github/scripts/keep-previous.py
+      - name: Опубликовать акции, фонды и фьючерсы
+        id: save_data
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          bash .github/scripts/publish-site-data.sh "Акции, фонды, фьючерсы $(date -u +%F)" \
+            data/shares.json data/funds.json data/futures.json
+      - name: Сохранить состояние сбора
+        id: save_state
+        if: ${{ !cancelled() && steps.load_state.outcome == 'success' }}
+        run: |
+          test -f state/props.json
+          git -C state config user.name 'site-data bot'
+          git -C state config user.email 'actions@users.noreply.github.com'
+          git -C state add -A
+          if git -C state diff --cached --quiet; then exit 0; fi
+          git -C state commit -m "Состояние сбора $(date -u +%F)"
+          git -C state push origin HEAD:state
+      - name: Проверить опубликованные файлы сайта
+        id: verify_site
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 7
+        run: python3 .github/scripts/verify-site-data.py
+      - name: Сводка этапов
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME_LOAD_STATE: ${{ steps.load_state.outcome }}
+          OUTCOME_MOEX_CERT: ${{ steps.moex_cert.outcome }}
+          OUTCOME_SHARES: ${{ steps.shares.outcome }}
+          OUTCOME_FUNDS: ${{ steps.funds.outcome }}
+          OUTCOME_FUTURES: ${{ steps.futures.outcome }}
+          OUTCOME_SAVE: ${{ steps.save_data.outcome }}
+          OUTCOME_VERIFY_SITE: ${{ steps.verify_site.outcome }}
+          OUTCOME_STATE: ${{ steps.save_state.outcome }}
+        run: |
+          {
+            echo "## Акции, фонды, фьючерсы: этапы"
+            echo "| Этап | Результат |"
+            echo "|---|---|"
+            for pair in \
+              "OUTCOME_LOAD_STATE|Загрузка состояния" \
+              "OUTCOME_MOEX_CERT|Сертификат Мосбиржи" \
+              "OUTCOME_SHARES|Собрать акции" \
+              "OUTCOME_FUNDS|Собрать фонды" \
+              "OUTCOME_FUTURES|Собрать фьючерсы" \
+              "OUTCOME_SAVE|Публикация файлов" \
+              "OUTCOME_VERIFY_SITE|Проверка файлов на GitHub Pages" \
+              "OUTCOME_STATE|Сохранение состояния"; do
+              key=${pair%%|*}
+              label=${pair#*|}
+              outcome=${!key}
+              echo "| $label | $outcome |"
+              if [ "$outcome" != success ]; then
+                echo "::warning::$label: $outcome (следующая попытка за вечер может исправить)" >&2
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  check:
+    # 27.12.2026: итог запуска. Failure (и issue с письмом) — только если файл на сайте устарел
+    # больше чем на рабочий день или не сохранилось состояние сбора.
+    needs: [update, market]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Свежесть файлов на сайте
+        id: fresh
+        run: python3 .github/scripts/check-freshness.py
+      - name: Состояние сбора сохранено
+        id: state
+        if: ${{ !cancelled() }}
+        env:
+          S1: ${{ needs.update.outputs.state }}
+          S2: ${{ needs.market.outputs.state }}
+        run: |
+          echo "основной сбор: ${S1:-нет данных}; акции, фонды, фьючерсы: ${S2:-нет данных}"
+          if [ "$S1" = failure ] || [ "$S2" = failure ]; then
+            echo "::error::Не сохранилось состояние сбора (ветка state)"; exit 1
           fi
-          exit "$failed"
+      - name: Итог
+        id: result
+        if: ${{ !cancelled() }}
+        env:
+          FRESH: ${{ steps.fresh.outcome }}
+          STATE: ${{ steps.state.outcome }}
+        run: |
+          if [ "$FRESH" = success ] && [ "$STATE" = success ]; then echo "Данные свежие"; exit 0; fi
+          exit 1
       - name: Оповестить о сбое обновления
         if: ${{ !cancelled() }}
         uses: actions/github-script@v7
         env:
           RESULT: ${{ steps.result.outcome }}
+          STALE: ${{ steps.fresh.outputs.stale }}
         with:
           script: |
             const title = '[Данные сайта] Обновление не прошло полностью';
@@ -537,7 +653,8 @@ jobs:
               await github.rest.issues.create({
                 ...context.repo,
                 title,
-                body: 'Проверьте сводку сбора и публикации.\n\n' +
+                body: (process.env.STALE ? 'Устарели: ' + process.env.STALE + '\n\n' : 'Не сохранилось состояние сбора или не прошла проверка.\n\n') +
+                  'Проверьте сводку сбора и публикации.\n\n' +
                   context.serverUrl + '/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId
               });
             } else if (process.env.RESULT === 'success' && issue) {

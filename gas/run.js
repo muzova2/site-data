@@ -36,7 +36,7 @@ function curlMany(reqs) {
   fs.writeFileSync(path.join(dir, 'cfg'), cfg.join('\n') + '\n');
   let out = '';
   try {
-    out = cp.execFileSync('curl', ['-s', '--parallel', '--parallel-max', '12', '-K', path.join(dir, 'cfg')], { maxBuffer: 1 << 26, encoding: 'utf8' });
+    out = cp.execFileSync('curl', ['-s', '--parallel', '--parallel-max', String(Math.max(1, Number(process.env.GAS_PARALLEL) || 12)), '-K', path.join(dir, 'cfg')], { maxBuffer: 1 << 26, encoding: 'utf8' });
   } catch (e) { out = String(e.stdout || ''); }
   const code = {};
   out.split(/\r?\n/).forEach(l => { const m = l.match(/^(\d+) (.*)$/); if (m) code[path.basename(m[2])] = Number(m[1]); });
