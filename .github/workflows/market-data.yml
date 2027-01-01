@@ -109,7 +109,7 @@ jobs:
         id: moex
         continue-on-error: true
         timeout-minutes: 8
-        run: python3 collector/fx_moex.py data/fx.json
+        run: python3 collector/fx_moex.py data/fx.json /tmp/market-old/fx.json
       - name: Проверить свежесть и состав валют
         id: validate
         continue-on-error: true
@@ -210,9 +210,33 @@ jobs:
         with:
           script: |
             const checks = [
-              { job: 'fx', title: '[Котировки] Валюты не обновились' },
-              { job: 'indices', title: '[Котировки] Индексы не обновились' },
+              { job: 'fx', name: 'Валюты и металлы', title: '[Котировки] Валюты не обновились' },
+              { job: 'indices', name: 'Индексы', title: '[Котировки] Индексы не обновились' },
             ];
+            // 01.01.2027: письмо только если сбой держится — этот запуск и два предыдущих запуска
+            // с этим этапом тоже не прошли (~1,5 часа). Разовый таймаут биржи письма больше не даёт.
+            const failedBefore = async (jobName, need) => {
+              try {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  ...context.repo, workflow_id: 'market-data.yml', status: 'completed', per_page: 15
+                });
+                let seen = 0;
+                for (const run of data.workflow_runs) {
+                  if (run.id === context.runId) continue;
+                  const { data: jobs } = await github.rest.actions.listJobsForWorkflowRun({
+                    ...context.repo, run_id: run.id, per_page: 10
+                  });
+                  const job = jobs.jobs.find(j => j.name === jobName);
+                  if (!job || job.conclusion === 'skipped') continue;
+                  if (job.conclusion === 'success') return false;
+                  if (++seen >= need) return true;
+                }
+                return false;
+              } catch (error) {
+                core.warning('Не удалось проверить прошлые запуски: ' + error.message);
+                return true;
+              }
+            };
             const open = await github.paginate(github.rest.issues.listForRepo, {
               ...context.repo, state: 'open', per_page: 100
             });
@@ -220,7 +244,7 @@ jobs:
               const issue = open.find(x => x.title === check.title);
               const result = check.job === 'fx' ? process.env.FX_RESULT : process.env.INDICES_RESULT;
               if (result !== 'success') {
-                if (!issue) {
+                if (!issue && await failedBefore(check.name, 2)) {
                   await github.rest.issues.create({
                     ...context.repo,
                     title: check.title,

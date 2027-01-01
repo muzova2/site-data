@@ -1,6 +1,9 @@
 # 24.11.2026: биржевые позиции курсов (юань, золото, серебро на бирже; биткоин и эфир — индексы МосБиржи)
 # собираем на GitHub прямо с Мосбиржи. Копия логики refreshFx/fxItem_ из Google (Market.gs).
-# Запуск: python fx_moex.py data/fx.json  — заменяет/добавляет эти позиции в файле. Если биржа не ответила, позиция остаётся прежней.
+# Запуск: python fx_moex.py data/fx.json [прошлый_опубликованный_fx.json]  — заменяет/добавляет эти позиции в файле.
+# 01.01.2027: если биржа не ответила, позиция берётся из прошлого опубликованного файла (с её датой):
+# run.js fx пишет файл заново, и «остаётся прежней» раньше не срабатывало — файл браковался целиком.
+# Свежесть перенесённой позиции дальше проверяет validate_market.py по календарю торгов.
 import json, math, sys, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -78,9 +81,15 @@ def item(sid, name, group, unit, src, s):
     return o
 
 
-def main(path):
+def main(path, baseline=None):
     fx = json.load(open(path, encoding='utf-8'))
     items = fx['items']
+    prev = {}
+    if baseline:
+        try:
+            prev = {x['id']: x for x in json.load(open(baseline, encoding='utf-8')).get('items', []) if isinstance(x, dict)}
+        except Exception as e:
+            print('прошлый файл не прочитан:', e)
     todo = [(c, 'Биржевые торги', '₽', 'торги Московской биржи', 'currency', 'selt') for c in FX_MOEX] + \
            [(c, 'Криптовалюта', '$', 'индекс Московской биржи, в долларах', 'stock', 'index') for c in FX_CRYPTO]
     def collect(task):
@@ -94,7 +103,14 @@ def main(path):
     for sid, it, error in results:
         if error: print(sid, 'ошибка:', error)
         if not it:
-            print(sid, 'не получен, остаётся прежний' if any(x['id'] == sid for x in items) else 'не получен'); continue
+            if any(x['id'] == sid for x in items):
+                print(sid, 'не получен, остаётся прежний')
+            elif sid in prev:
+                items.append(prev[sid])
+                print(sid, 'не получен, взят из прошлого файла:', prev[sid].get('date'), prev[sid].get('price'))
+            else:
+                print(sid, 'не получен')
+            continue
         pos = next((i for i, x in enumerate(items) if x['id'] == sid), None)
         if pos is None: items.append(it)
         else: items[pos] = it
@@ -103,4 +119,4 @@ def main(path):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)

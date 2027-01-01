@@ -7,6 +7,9 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import trading_calendar as tc  # 01.01.2027: возраст с учётом праздников и выходных торгов
+
 MSK = dt.timezone(dt.timedelta(hours=3))
 
 def moscow_today() -> dt.date:
@@ -59,7 +62,12 @@ def validate(kind: str, new: dict, old: dict | None):
             if sid not in by_id:
                 raise ValueError(f"required market quote is missing: {sid}")
         for sid, item in by_id.items():
-            age = business_days_old(item["date"], allow_future=sid not in ("CNYRUB_TOM", "GLDRUB_TOM", "SLVRUB_TOM", "MOEXBTC", "MOEXETH"))
+            if sid in tc.MARKET_REF:
+                business_days_old(item["date"])  # дата из будущего — ошибка, как раньше
+                age = tc.market_age(item["date"], *tc.MARKET_REF[sid])
+            else:
+                business_days_old(item["date"], allow_future=True)
+                age = tc.cbr_age(item["date"])
             if age > 3:
                 raise ValueError(f"{sid} quote is {age} business days old ({item['date']})")
     else:
@@ -89,13 +97,14 @@ def validate(kind: str, new: dict, old: dict | None):
             date_value = source_dates.get(sid)
             if not isinstance(date_value, str) or not date_value:
                 raise ValueError(f"source trade date is missing for required index: {sid}")
-            age = business_days_old(date_value)
+            business_days_old(date_value)  # дата из будущего — ошибка, как раньше
+            age = tc.market_age(date_value, *tc.INDEX_REF)
             if age > 1:
-                raise ValueError(f"required index {sid} quote is {age} business days old ({date_value})")
+                raise ValueError(f"required index {sid} quote is {age} trading sessions old ({date_value})")
         # 15.12.2026: secondary indices (e.g. MREDC) can go days without a new value; that must not
         # block the whole file. Only IMOEX, RTSI and RGBI are strict (checked above).
         for sid, date_value in source_dates.items():
-            age = business_days_old(date_value)
+            age = tc.market_age(date_value, *tc.INDEX_REF)
             if age > 3:
                 print(f"::warning::index {sid} quote is {age} business days old ({date_value}); kept, not blocking")
 
