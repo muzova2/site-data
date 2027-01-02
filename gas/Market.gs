@@ -504,6 +504,18 @@ function refreshCurve() {
     } else log_('Кривая: не удалось прочитать ключевую ставку с сайта Банка России, оставлена прежняя');
   } catch (e) { log_('Кривая: сайт Банка России не ответил, ключевая ставка оставлена прежняя'); }
   if (!key.length) { log_('Кривая: ключевой ставки нет совсем, данные не сохранены'); return; }
+  // 02.01.2027: при медленной бирже (праздники) часть запросов не доходит, и в файл попадала неполная кривая: без «Год назад»,
+  // без выпусков и RUSFAR (главная тогда не рисует график). Недостающее берём из прежнего файла, ничего не теряем.
+  var kept = [];
+  if (prev.curves && prev.curves.length) {
+    var hasK = {}; curves.forEach(function (c) { hasK[c.k] = 1; });
+    var order = {}; marks.forEach(function (m, i) { order[m[0]] = i; });
+    prev.curves.forEach(function (c) { if (c && c.k && !hasK[c.k] && order[c.k] !== undefined) { curves.push(c); kept.push(c.k); } });
+    curves.sort(function (a, b) { return order[a.k] - order[b.k]; });
+  }
+  if (!bonds.length && prev.bonds && prev.bonds.length && prev.updated === curves[0].date) { bonds = prev.bonds; kept.push('выпуски'); }
+  if (!rc.length && prev.rusfar && prev.rusfar.length) { rc = prev.rusfar; kept.push('RUSFAR'); }
+  if (kept.length) log_('Кривая: биржа не отдала часть данных, из прежнего файла взяты: ' + kept.join(', '));
   var size = saveJson_('curve', {
     updated: curves[0].date, tenors: TENORS, curves: curves, bonds: bonds,
     hist: { dates: good.map(function (r) { return r[1]; }), y1: good.map(function (r) { return r[5]; }), y5: good.map(function (r) { return r[8]; }), y10: good.map(function (r) { return r[10]; }) },
